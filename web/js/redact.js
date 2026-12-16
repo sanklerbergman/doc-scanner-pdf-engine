@@ -69,8 +69,8 @@ export function paintRedactions(ctx, list, width, height) {
  * - Texto: sai letra por letra; o que sobra de cada trecho vira trechos menores, no mesmo lugar. A caixa de cada
  *   letra vai do topo das maiúsculas até abaixo das letras como "g".
  * - Imagem sob a tarja: fica na página, e vem na lista `images` com as áreas a pintar (de 0 a 1 na imagem).
- * - No fim, uma caixa ({type: 'redaction'}, com a cor e o texto da tarja) por tarja, desenhada por cima de tudo
- *   (pdf.js).
+ * - No fim, uma caixa ({type: 'redaction'}, com a cor, o texto e a ordem da tarja) por tarja, desenhada por cima do
+ *   documento e, com as edições, na ordem de criação (pdf.js).
  * @param {{width: number, height: number, items: object[]}} page
  * @param {Array<{x0: number, y0: number, x1: number, y1: number}>} rects tarjas na página antes do giro
  * @returns {{items: object[], images: Array<{item: object, areas: object[]}>}}
@@ -171,8 +171,9 @@ const span = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1
 /**
  * Conferência: texto que o PDF.js leu no PDF novo e que fica sob alguma tarja. Lista vazia = tudo certo.
  * Conta como "sob a tarja" o trecho que entra nela com pelo menos 30% da altura (encostar na borda não conta).
- * A exceção é o texto escrito por cima de uma tarja (rect.text): o trecho sob ela que é parte desse texto não conta,
- * porque é o que a pessoa escreveu e não revela nada do que estava embaixo.
+ * A exceção é o texto escrito por cima de uma tarja (rect.text) e o das edições criadas depois dela, que ficam por
+ * cima (rect.above, #52): o trecho sob ela que é parte desses textos não conta, porque é o que a pessoa escreveu e não
+ * revela nada do que estava embaixo (o original sob a tarja já saiu da página).
  * @param {Array<{str: string, x0: number, y0: number, x1: number, y1: number, quad?: number[][]}>} boxes texto da
  *   página, de 0 a 1; quad: os quatro cantos do trecho inclinado (pdf-render.js), medido ao longo da linha
  */
@@ -181,7 +182,7 @@ export function textUnderRedactions(boxes, rects) {
     const hits = rects.filter((rect) => under(box, rect));
     if (!hits.length) return false;
     const str = flat(box.str);
-    return !hits.some((rect) => rect.text && flat(rect.text).includes(str));
+    return !hits.some((rect) => [rect.text, ...(rect.above ?? [])].some((text) => text && flat(text).includes(str)));
   });
 }
 

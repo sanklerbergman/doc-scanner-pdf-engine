@@ -8,7 +8,8 @@
 // A caixa é do tamanho do texto: largura da linha mais comprida e altura das linhas, com uma folga de 0,2 da letra.
 // O tamanho da letra sai da caixa, então mudar o tamanho pelas alças aumenta ou diminui a letra (a proporção fica
 // travada); só quebra linha onde a pessoa quebrou.
-import { registerEditType, editFrame, boxAround, pdfNumber, paintEdits } from './edits.js';
+import { registerEditType, editFrame, boxAround, pdfNumber, paintEdits, stackLayers, redactEdits } from './edits.js';
+import { paintRedactions } from './redact.js';
 import { textWidth, winAnsiCode } from './fonts.js';
 import { t } from './i18n.js';
 
@@ -313,6 +314,24 @@ export function paintReplacements(ctx, rects, width, height) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   paintEdits(ctx, edits, size);
   ctx.restore();
+}
+
+/**
+ * Edições e tarjas (com o texto escrito nelas) num canvas que mostra a página como aparece, na ordem em que foram
+ * criadas (stackLayers, #52): o mesmo que o PDF. A edição criada antes de uma tarja sai sem as letras que ela tira e
+ * fica coberta por ela; a criada depois fica por cima, inteira. Desenho, forma, rubrica e imagem pegos em parte saem
+ * cortados no PDF; na tela, a tarja pintada por cima mostra o mesmo (a imagem é cortada só ao gerar, edit-image.js).
+ * @param {CanvasRenderingContext2D} ctx o canvas inteiro é a página
+ * @param {object[]} edits
+ * @param {object[]} rects as tarjas, de 0 a 1 na página como aparece
+ * @param {{width: number, height: number}} page a página como aparece, em pontos
+ */
+export function paintStack(ctx, edits, rects, page) {
+  const cut = (list, hit) => list.flatMap((edit) => (edit.type === 'image' ? [edit] : redactEdits([edit], hit, page)));
+  for (const layer of stackLayers(edits, rects, page, { over: (list) => replacementEdits(list, page), cut })) {
+    paintRedactions(ctx, layer.rects, ctx.canvas.width, ctx.canvas.height);
+    paintEdits(ctx, layer.edits, page);
+  }
 }
 
 /**

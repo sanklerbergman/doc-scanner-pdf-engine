@@ -1041,7 +1041,7 @@ export function setupViewer({
 
   // ---------- Editar ----------
   // O modo Editar (editor.js) carrega na primeira vez. A página aparece como vai sair no PDF, sem as edições, que o
-  // editor desenha por cima; as tarjas ficam por cima de tudo.
+  // editor desenha por cima, com as tarjas, na ordem em que foram criadas (#52).
 
   let loading = null;
   // Ao sair do modo Editar (Aplicar ou Cancelar), o foco volta para o botão "Editar".

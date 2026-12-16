@@ -12,7 +12,10 @@
 //   placed: as edições que as opções montadas antes já puseram na página, para a opção não cobrir nenhuma (a rubrica
 //   sai de cima da numeração, do cabeçalho e do rodapé no mesmo lugar).
 // - characters (opcional, no tipo de edição que a opção produz): as letras do PDF/A, como nas outras edições.
+// As edições de uma opção levam a ordem de quando ela foi ligada (#52, nextOrder em edits.js): ficam por cima das
+// tarjas feitas antes e embaixo das feitas depois, em toda página. Mudar a opção ligada não muda a ordem.
 import { STAMP_POSITIONS } from './stamp.js';
+import { nextOrder } from './edits.js';
 
 /**
  * @typedef {object} AllPagesOption
@@ -25,6 +28,13 @@ import { STAMP_POSITIONS } from './stamp.js';
 
 const OPTIONS = [];
 let mounted = null; // {section, container, changed}, depois de setupAllPages
+const orders = new Map(); // opção ligada → a ordem de quando foi ligada
+
+// Guarda a ordem da opção que acabou de ser ligada; a desligada perde a dela.
+function stamp(option) {
+  if (!option.active()) orders.delete(option);
+  else if (!orders.has(option)) orders.set(option, nextOrder());
+}
 
 /** @param {AllPagesOption} option */
 export function addAllPagesOption(option) {
@@ -38,7 +48,10 @@ function mount(option) {
   box.className = 'all-pages-option';
   box.dataset.option = option.id;
   mounted.container.append(box);
-  option.build(box, mounted.changed);
+  option.build(box, () => {
+    stamp(option);
+    mounted.changed();
+  });
   mounted.section.hidden = false;
 }
 
@@ -55,7 +68,11 @@ export function setupAllPages({ section, container, changed }) {
     /** Alguma opção ligada? */
     active: () => on().length > 0,
     /** As edições a mais de uma página (ver produce acima), na ordem das opções. */
-    produce: (context) => on().reduce((placed, option) => [...placed, ...(option.produce({ ...context, placed }) ?? [])], []),
+    produce: (context) => on().reduce((placed, option) => {
+      stamp(option);
+      const order = orders.get(option);
+      return [...placed, ...(option.produce({ ...context, placed }) ?? []).map((edit) => ({ ...edit, order: edit.order ?? order }))];
+    }, []),
   };
 }
 

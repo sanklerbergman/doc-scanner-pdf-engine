@@ -5,7 +5,7 @@
 // montar o PDF, porque o assemble é síncrono. Também daqui: a parte de uma imagem sob uma tarja, apagada dos pixels
 // antes de montar (cutImages).
 import { registerTool } from './editor.js';
-import { boxAround } from './edits.js';
+import { boxAround, coversOf } from './edits.js';
 import { storeImage, imageRecord, flateImage, hasTransparency, imageCuts, cutKey, cutFlate, pixelCuts, underCover } from './edit-media.js';
 import { decodeFile, canvasToBlob } from './imaging.js';
 import { pageCovers, readJpegInfo } from './pdf.js';
@@ -144,10 +144,13 @@ async function cutImage(record, cuts) {
 export async function cutImages(pages) {
   for (const page of pages) {
     if (page.copy || !page.edits?.some((edit) => edit.type === 'image')) continue;
-    const covers = pageCovers(page);
-    if (!covers.length) continue;
+    const all = pageCovers(page);
+    if (!all.length) continue;
     for (const edit of page.edits) {
-      if (edit.type !== 'image' || underCover(edit, covers)) continue;
+      if (edit.type !== 'image') continue;
+      // Só as tarjas criadas depois da imagem a apagam (#52): as mesmas que redactEdits passa ao tipo ao montar.
+      const covers = coversOf(edit, all);
+      if (!covers.length || underCover(edit, covers)) continue;
       const cuts = imageCuts(edit, covers);
       if (!cuts.length) continue;
       const id = cutKey(edit.image, cuts);

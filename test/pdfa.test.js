@@ -364,6 +364,11 @@ test('veraPDF (perfil PDF/A-2B): fotos, OCR, Word com as fontes embutidas, PDF a
       { ...PAGES[0], edits: [...EDITS, ...TEXTS, RUBRIC_EDIT, WATERMARK_EDIT], redactions: [{ x0: 0.5, y0: 0, x1: 1, y1: 1 }] },
       { ...WORD, rotation: 90, edits: [...EDITS, ...TEXTS, RUBRIC_EDIT, WATERMARK_EDIT], items: [...WORD.items, { type: 'redaction', x: 0, y: 300, w: 595.28, h: 300 }] },
     ]),
+    // Texto e formas criados depois da tarja, por cima dela (#52): as letras do texto na fonte embutida.
+    'texto-sobre-tarja.pdf': await withFonts([
+      { ...PAGES[0], edits: [...EDITS, ...TEXTS].map((edit) => ({ ...edit, order: 2 })), redactions: [{ x0: 0.5, y0: 0, x1: 1, y1: 1, order: 1 }] },
+      { ...WORD, rotation: 90, edits: [...EDITS, ...TEXTS].map((edit) => ({ ...edit, order: 2 })), items: [...WORD.items, { type: 'redaction', x: 0, y: 300, w: 595.28, h: 300, order: 1 }] },
+    ]),
   };
   signer.discard();
   const dir = mkdtempSync(join(tmpdir(), 'verapdf-'));

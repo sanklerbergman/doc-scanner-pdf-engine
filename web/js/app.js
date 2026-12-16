@@ -16,9 +16,9 @@ import { STAMP_POSITIONS, stampLayout, placeStamp, stampPageIndex, stampCharacte
 import { ocrWorkers, progressNote } from './ocr-plan.js';
 import { suggestName, safeName, needsSafeName } from './suggest-name.js';
 import { moveItem, setupReorder } from './reorder.js';
-import { paintEdits, rotateEdits, fileExtras, editCharacters, redactEdits } from './edits.js';
+import { paintEdits, rotateEdits, fileExtras, editCharacters, nextOrder, isAbove } from './edits.js';
 import './edit-types.js';
-import { paintReplacements } from './edit-text.js';
+import { paintReplacements, paintStack } from './edit-text.js';
 import { setupAllPages, spotGrid } from './all-pages.js';
 import { segmented, setChoice, focusChoice, hidePasswords, setupPasswordToggles, scrollEdges } from './controls.js';
 import './all-pages-text.js'; // numeração, cabeçalho e rodapé (fase 2)
@@ -522,8 +522,8 @@ function visibleSize(page) {
   return page.rotation % 180 ? { width: size.height, height: size.width } : { width: size.width, height: size.height };
 }
 
-// Foto com edição: a folha inteira (com a margem e o formato escolhidos), a imagem no lugar, as edições e, por cima de
-// tudo, as tarjas. É assim que ela sai no PDF. Sem edição, a miniatura e a tela cheia continuam só com a imagem.
+// Foto com edição: a folha inteira (com a margem e o formato escolhidos), a imagem no lugar, as edições e as tarjas na
+// ordem de criação (paintStack, #52). É assim que ela sai no PDF. Sem edição, a miniatura e a tela cheia continuam só com a imagem.
 // picture: a imagem já tarjada (nos pixels).
 function photoOnSheet(picture, page, maxSide, { edits = true, redact = true } = {}) {
   const sheet = photoSheet({ width: picture.width, height: picture.height });
@@ -536,24 +536,18 @@ function photoOnSheet(picture, page, maxSide, { edits = true, redact = true } = 
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(picture, sheet.image.x * scale, sheet.image.y * scale, sheet.image.w * scale, sheet.image.h * scale);
-  const covers = sheetRects(page.redactions, sheet);
-  if (edits) paintEdits(ctx, redact ? shownEdits(page.edits, covers, sheet) : page.edits, sheet);
-  if (redact) {
-    paintRedactions(ctx, covers, canvas.width, canvas.height);
-    paintReplacements(ctx, covers, canvas.width, canvas.height);
-  }
+  if (redact) paintStack(ctx, edits ? page.edits : [], sheetRects(page.redactions, sheet), sheet);
+  else if (edits) paintEdits(ctx, page.edits, sheet);
   return canvas;
 }
 
-// Edições e, por cima, tarjas e o texto escrito nelas, num canvas que é a página como aparece (Word e página de PDF).
+// Edições e tarjas com o texto escrito nelas, na ordem de criação (paintStack, #52), num canvas que é a página como
+// aparece (Word e página de PDF).
 function paintOver(canvas, page, { redact = true, edits = true } = {}) {
   const ctx = canvas.getContext('2d');
   const size = visibleSize(page);
-  if (edits) paintEdits(ctx, redact ? shownEdits(page.edits, page.redactions, size) : page.edits, size);
-  if (redact) {
-    paintRedactions(ctx, page.redactions, canvas.width, canvas.height);
-    paintReplacements(ctx, page.redactions, canvas.width, canvas.height);
-  }
+  if (redact) paintStack(ctx, edits ? page.edits : [], page.redactions, size);
+  else if (edits) paintEdits(ctx, page.edits, size);
 }
 
 // Alguma tarja da página tem texto escrito por cima (#24).
@@ -562,14 +556,6 @@ const hasReplacement = (page) => !!page.redactions?.some((rect) => rect.text?.tr
 // Foto sem edição na tela (só a imagem, já tarjada nos pixels): o texto das tarjas por cima.
 function writeOnPicture(picture, page) {
   if (hasReplacement(page)) paintReplacements(picture.getContext('2d'), page.redactions, picture.width, picture.height);
-}
-
-// As edições como o PDF as leva, para a tela mostrar o mesmo: sem as letras que as tarjas tiram (texto e marca
-// d'água) e sem o que elas pegam inteiro. Desenho, forma, rubrica e imagem pegos em parte saem cortados no PDF; na tela,
-// a tarja pintada por cima mostra o mesmo (a imagem é cortada só ao gerar, quando o arquivo é montado).
-function shownEdits(edits, covers, size) {
-  if (!edits?.length || !covers?.length) return edits;
-  return edits.flatMap((edit) => (edit.type === 'image' ? [edit] : redactEdits([edit], covers, size)));
 }
 
 // Pede a senha de um PDF protegido. Devolve a senha, ou null se a pessoa pular o arquivo. O campo é limpo na hora.
@@ -1030,7 +1016,7 @@ async function photoForRedaction(page) {
 }
 
 // Página para o modo Editar: como vai sair no PDF, mas sem as edições (o editor as desenha por cima), com o tamanho em
-// pontos e as tarjas na página como aparece (o editor as mostra por cima das edições). Foto: a folha inteira.
+// pontos e as tarjas na página como aparece (o editor as pinta com as edições, na ordem de criação). Foto: a folha inteira.
 async function editBase(page) {
   if (!isPhoto(page)) return { blob: await renderProcessed(page, { edits: false }), ...visibleSize(page), redactions: page.redactions ?? [] };
   const picture = await renderPhoto(page);
@@ -1096,7 +1082,9 @@ const viewer = setupViewer({
   async saveRedactions(page, list) {
     // Tarja marcada "Repetir em todas as páginas" (#37): cópia no mesmo lugar em cada outra página, sem repetir uma que
     // já esteja lá. As cópias são tarjas comuns, independentes: mudar uma não mexe nas outras.
+    // A tarja nova ganha a ordem de criação (#52): as edições feitas antes ficam embaixo dela. A repetida leva a mesma.
     const plain = ({ everywhere, ...mark }) => mark;
+    for (const mark of list) mark.order ??= nextOrder();
     const everywhere = list.filter((mark) => mark.everywhere).map(plain);
     page.redactions = list.map(plain);
     page.ocr = null;
@@ -2083,12 +2071,17 @@ async function checkRedactions(bytes, sources, built, file, files) {
     throw redactionError(t('Não deu para conferir as tarjas (o leitor de PDF não carregou). Confira a conexão e tente de novo: o PDF não foi gerado.'));
   }
   for (const [n, page] of checks) {
-    // Foto e página de PDF tarjada: as tarjas ficam na imagem, que fica dentro da página (com margem).
-    const { box, width, height } = built[n];
-    const rects = !box ? page.redactions : page.redactions.map((rect) => ({
+    // Foto e página de PDF tarjada: as tarjas ficam na imagem, que fica dentro da página (com margem). O texto das
+    // edições criadas depois de uma tarja vai por cima dela (#52) e não conta, como o escrito na própria tarja.
+    const { box, width, height, edits = [] } = built[n];
+    const above = (rect) => edits.filter((edit) => typeof edit.text === 'string' && isAbove(edit, rect)).map((edit) => edit.text);
+    const rects = page.redactions.map((rect) => ({
       ...rect,
-      x0: (box.x + rect.x0 * box.w) / width, x1: (box.x + rect.x1 * box.w) / width,
-      y0: (height - box.y - box.h + rect.y0 * box.h) / height, y1: (height - box.y - box.h + rect.y1 * box.h) / height,
+      above: above(rect),
+      ...(box ? {
+        x0: (box.x + rect.x0 * box.w) / width, x1: (box.x + rect.x1 * box.w) / width,
+        y0: (height - box.y - box.h + rect.y0 * box.h) / height, y1: (height - box.y - box.h + rect.y1 * box.h) / height,
+      } : {}),
     }));
     if (textUnderRedactions(texts.get(n) ?? [], rects).length) {
       throw redactionError(t('A conferência achou texto sob uma tarja na página {n}: o PDF não foi gerado. Avise a gente, por favor.', { n: state.pages.indexOf(page) + 1 }));
@@ -2679,7 +2672,7 @@ els.findApply.addEventListener('click', async () => {
   const touched = new Set();
   for (const { page, rects } of chosen) {
     const valid = isPhoto(page) && page.ocr?.key === ocrKey(page);
-    page.redactions = [...(page.redactions ?? []), ...rects];
+    page.redactions = [...(page.redactions ?? []), ...rects.map((rect) => ({ ...rect, order: nextOrder() }))];
     // Foto: o texto do OCR continua valendo, sem o que ficou sob as tarjas novas, e não precisa reconhecer de novo.
     // Página de PDF tarjada vira imagem (já girada): o texto é lido de novo nela.
     if (valid) page.ocr = { ...page.ocr, key: ocrKey(page), words: filterWords(page.ocr.words, page.redactions) };

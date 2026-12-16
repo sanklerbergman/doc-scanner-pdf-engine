@@ -1,6 +1,7 @@
 // Modo "Editar" da tela cheia: acrescentar desenho à mão, retângulo, seta, ✓ e ✗ por cima da página (edits.js).
 // Carregado na primeira vez que a pessoa toca em "Editar" (viewer.js). Separado das tarjas: a tarja apaga, a edição
-// acrescenta; as duas usam as mesmas coordenadas, e a tarja fica por cima de tudo.
+// acrescenta; as duas usam as mesmas coordenadas, e vão na ordem em que foram criadas (#52): a tarja cobre a edição
+// feita antes dela, e a edição nova fica por cima das tarjas.
 //
 // Tocar seleciona; arrastar move; as alças dos cantos mudam o tamanho; a barra junto da edição selecionada tem Remover,
 // Duplicar e as setas de mover e mudar o tamanho com toques, sem arrastar (edit-nudge.js). Pelo teclado: "Novo" cria a edição da ferramenta no meio da página; cada edição é um grupo com foco, e
@@ -16,12 +17,12 @@
 //   say, point e preview (a edição em andamento, desenhada por cima enquanto o dedo arrasta; null tira).
 import {
   editType, paintEdits, cloneEdits, normalizeBox, moveEdit, resizeEdit, growEdit, duplicateEdit, boxAround, prepareStroke,
+  nextOrder,
 } from './edits.js';
 import { arrowFromLine, inkFromStrokes, inkStrokes, DEFAULT_COLOR, DEFAULT_WIDTH } from './edit-shapes.js';
 import './edit-types.js';
 import { t, plural } from './i18n.js';
-import { redactionColor } from './redact.js';
-import { replacementSvg } from './viewer.js';
+import { paintStack } from './edit-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 
 /**
@@ -170,7 +171,6 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
   const surface = $('#edit');
   const image = $('#edit-image');
   const canvas = $('#edit-canvas');
-  const cover = $('#edit-cover');
   const boxes = $('#edit-boxes');
   const toolbar = $('#edit-tools');
   const actions = $('#viewer-edit-actions');
@@ -183,6 +183,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
   let page = null;
   let size = { width: 595.28, height: 841.89 }; // a página como aparece, em pontos
   let items = [];
+  let redactions = []; // as tarjas, de 0 a 1 na página como aparece
   let initial = '[]';
   let history = [];
   let selected = -1;
@@ -317,7 +318,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
   /**
    * @param {object} target a página
    * @param {{blob: Blob, width: number, height: number, redactions: object[]}} base a página como vai sair no PDF,
-   *   sem as edições; o tamanho dela em pontos; as tarjas de 0 a 1 nela (mostradas por cima das edições)
+   *   sem as edições; o tamanho dela em pontos; as tarjas de 0 a 1 nela (pintadas com as edições, na ordem de criação)
    * @param {() => boolean} still false se a pessoa já saiu da tela enquanto a imagem carregava
    */
   async function open(target, base, still = () => true) {
@@ -334,15 +335,8 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     selected = -1;
     drag = null;
     lastKey = null;
-    // As tarjas, na cor delas e com o texto escrito nelas (#24), por cima das edições.
-    cover.replaceChildren(...(base.redactions ?? []).map((rect) => {
-      const box = el('div');
-      place(box, rect);
-      box.style.background = redactionColor(rect);
-      const svg = replacementSvg(rect, size);
-      if (svg) box.append(svg);
-      return box;
-    }));
+    // As tarjas, na cor delas e com o texto escrito nelas (#24), pintadas junto com as edições (paint).
+    redactions = base.redactions ?? [];
     surface.hidden = false;
     toolbar.hidden = false;
     actions.hidden = false;
@@ -367,7 +361,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     zoom.detach(surface);
     surface.hidden = toolbar.hidden = actions.hidden = panel.hidden = true;
     boxes.replaceChildren();
-    cover.replaceChildren();
+    redactions = [];
     image.removeAttribute('src');
     if (url) URL.revokeObjectURL(url);
     url = '';
@@ -424,7 +418,9 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     const ctx = canvas.getContext('2d');
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    paintEdits(ctx, drag?.preview ? [...items, drag.preview] : items, size);
+    // Edições e tarjas na ordem de criação (#52), como no PDF; a edição em andamento, por cima de tudo.
+    paintStack(ctx, items, redactions, size);
+    if (drag?.preview) paintEdits(ctx, [drag.preview], size);
   }
 
   // Recria as caixas (grupos com foco) e, na selecionada, as alças e a barra de Remover e Duplicar.
@@ -504,8 +500,10 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     render(focus ? index : -1);
   }
 
+  // A edição nova ganha a ordem de criação (#52): fica por cima das tarjas que já existem.
   function add(item, message) {
     remember();
+    item.order = nextOrder(); // o mesmo objeto: o desenho à mão continua achando o último (lastInk)
     items.push(item);
     selected = tool.pointer === 'stroke' ? -1 : items.length - 1;
     render(selected >= 0 ? selected : -1);
@@ -515,9 +513,10 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     return items.length - 1;
   }
 
+  // Mudar uma edição (texto, cor, lugar) não muda a ordem dela.
   function replace(index, item) {
     remember();
-    items[index] = item;
+    items[index] = { ...item, order: items[index].order };
     render();
   }
 
@@ -535,7 +534,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
 
   function duplicate(index) {
     remember();
-    items.push(duplicateEdit(items[index]));
+    items.push({ ...duplicateEdit(items[index]), order: nextOrder() });
     selected = items.length - 1;
     render(selected);
     say(t('{done}: a cópia fica um pouco abaixo e à direita.', { done: done(typeOf(items[selected]), 'duplicated') }));
@@ -828,7 +827,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     if (near) {
       const index = items.indexOf(lastInk);
       remember();
-      items[index] = lastInk = inkFromStrokes([...inkStrokes(lastInk), stroke], props, size);
+      items[index] = lastInk = { ...inkFromStrokes([...inkStrokes(lastInk), stroke], props, size), order: lastInk.order };
       render();
       say(t('Traço acrescentado ao desenho.'));
       return;

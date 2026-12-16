@@ -5,8 +5,9 @@
 //   (Helvetica, Times e Courier, codificação WinAnsi), sem embutir fonte;
 // - copiada de outro PDF (juntar e dividir): os objetos vêm prontos do pdf-reader.js, renumerados aqui.
 // Nas fotos e nas páginas de texto, as edições da pessoa (edits.js) entram no conteúdo da página, por cima do que
-// já está nela e por baixo das tarjas; na página copiada, elas vêm prontas do copyPages. O texto escrito por cima de
-// uma tarja (#24) vai depois dela, como texto.
+// já está nela, e as tarjas e as edições vão na ordem em que foram criadas (stackLayers, #52): a tarja apaga e cobre
+// as edições criadas antes dela, e a criada depois fica por cima. Na página copiada, elas vêm prontas do copyPages. O
+// texto escrito por cima de uma tarja (#24) vai logo depois dela, como texto.
 // Nenhum metadado é gravado (sem /Info, sem datas, sem "Producer"). A única data possível é a hora da assinatura
 // (/M), e só quando a pessoa assina (buildPdfToSign). Com a opção PDF/A, entra só a identificação do padrão (XMP com
 // pdfaid), o perfil de cor sRGB e o /ID, tirado do próprio conteúdo.
@@ -15,7 +16,7 @@ import { srgbProfile } from './icc.js';
 import { md5 } from './md5.js';
 import { buildStamp, stampPageIndex, STAMP_FONTS } from './stamp.js';
 import { ocrLayer, OCR_FONT } from './ocr-layer.js';
-import { editsContent, resourceCollector, redactEdits, pdfValue } from './edits.js';
+import { editsContent, resourceCollector, stackLayers, pdfValue } from './edits.js';
 import { toRotatedRects, redactionColor } from './redact.js';
 import { replacementEdits } from './edit-text.js';
 import './edit-types.js';
@@ -97,7 +98,8 @@ function coverBox(x0, y0, x1, y1) {
 
 // Conteúdo de uma página de texto. Os itens vêm com a origem no canto superior esquerdo;
 // no PDF ela fica no inferior, por isso y vira height - y.
-function textContent(page, fontNames, imageNames, edits = '', over = '') {
+// layered: as edições e as tarjas, na ordem de criação (prepareEdits); sem ele, só as tarjas, por cima de tudo.
+function textContent(page, fontNames, imageNames, layered = null) {
   // Fundos e imagens primeiro (ficam por baixo do texto), cada um entre q e Q para não mexer na cor do texto.
   const ops = [];
   for (const item of page.items) {
@@ -130,17 +132,15 @@ function textContent(page, fontNames, imageNames, edits = '', over = '') {
     const y2 = num(page.height - (item.y2 ?? item.y));
     ops.push(`${num(item.width)} w ${num(item.x1)} ${y1} m ${num(item.x2)} ${y2} l S`);
   }
-  // Edições (edits.js): por cima do documento e por baixo das tarjas.
-  if (edits) ops.push(edits);
-  // Tarjas: caixas por cima de tudo, na cor de cada uma. O texto que estava embaixo já saiu da página (redact.js).
-  // Por cima delas, o texto escrito nas tarjas (over).
-  for (const item of page.items) {
-    if (item.type !== 'redaction') continue;
-    ops.push(`q ${fillOf(item)} rg ${coverBox(item.x, page.height - item.y - item.h, item.x + item.w, page.height - item.y)} f Q`);
-  }
-  if (over) ops.push(over);
+  // Edições (edits.js) e tarjas, por cima do documento, na ordem de criação. Sem edição, as tarjas: caixas por cima de
+  // tudo, na cor de cada uma. O texto que estava embaixo já saiu da página (redact.js).
+  if (layered !== null) ops.push(layered);
+  else for (const item of page.items) if (item.type === 'redaction') ops.push(itemBox(page, item));
   return ops.join('\n');
 }
+
+// Caixa de uma tarja da página de texto (o item {type: 'redaction'}, antes do giro).
+const itemBox = (page, item) => `q ${fillOf(item)} rg ${coverBox(item.x, page.height - item.y - item.h, item.x + item.w, page.height - item.y)} f Q`;
 
 // Data no formato do PDF, com o fuso do aparelho: D:20261016093000-03'00'.
 export function pdfDate(date) {
@@ -156,14 +156,14 @@ export function pdfDate(date) {
  * - foto: {jpeg: Uint8Array, width, height, box: {x, y, w, h}, ocr?, edits?, redactions?}, com a imagem posicionada
  *   em box (origem no canto inferior esquerdo) e ocr = palavras reconhecidas (ocr.js), que viram texto invisível;
  *   edits: edições (edits.js), de 0 a 1 na folha inteira; redactions: as tarjas da imagem (de 0 a 1 nela), já
- *   pintadas nos pixels, que vão de novo como caixas por cima das edições;
+ *   pintadas nos pixels, que vão de novo como caixas, com as edições, na ordem de criação (order, #52);
  * - texto: {width, height, items, rotation?}, com items vindos de layout.js: {type: 'text', x, y, text, font,
  *   size, color?, wordSpacing?, rise?}, {type: 'line', x1, x2, y (ou y1 e y2), width, color?}, {type: 'rect', x, y,
  *   w, h, color}, {type: 'image', jpeg, x, y, w, h} e {type: 'redaction', x, y, w, h, color?, text?} (tarja, por cima
  *   de tudo), origem no canto superior esquerdo e y do texto na linha de base. A mesma imagem (o mesmo
  *   Uint8Array) usada em várias páginas é gravada uma vez só.
  *   rotation (0, 90, 180 ou 270) vira /Rotate. edits: edições (edits.js), de 0 a 1 na página como aparece (com o
- *   giro), desenhadas antes das tarjas.
+ *   giro), com as tarjas na ordem de criação (order, #52).
  * - copiada: {copy: {source, page}, rotation?}, com source = {objects} e page = descritor de copyPages
  *   (pdf-reader.js). Páginas do mesmo source compartilham os objetos (fontes, imagens), gravados uma vez só. As
  *   edições dela vão pelo copyPages (opção edits).
@@ -256,19 +256,21 @@ export function pageCovers(page) {
   const boxes = page.items.filter((item) => item.type === 'redaction').map((item) => ({
     ...(item.color ? { color: item.color } : {}), ...(item.text ? { text: item.text } : {}),
     ...(item.size > 0 ? { size: item.size } : {}), ...(item.family ? { family: item.family } : {}),
+    ...(item.order !== undefined ? { order: item.order } : {}),
     x0: item.x / page.width, x1: (item.x + item.w) / page.width, y0: item.y / page.height, y1: (item.y + item.h) / page.height,
   }));
   return toRotatedRects(boxes, page.rotation ?? 0);
 }
 
 /**
- * As edições de uma foto ou página de texto como vão para o arquivo: sem o que fica sob as tarjas (redactEdits, com as
- * tarjas e o tamanho da página como aparece). A mesma conta serve ao conteúdo (prepareEdits) e às letras das fontes
- * embutidas do PDF/A (pdfa-fonts.js): a letra tirada pela tarja não fica nem no programa da fonte.
+ * As edições de uma foto ou página de texto como vão para o arquivo: sem o que as tarjas criadas depois delas apagam
+ * (stackLayers, com as tarjas e o tamanho da página como aparece), com o texto escrito nas tarjas. A mesma conta serve
+ * ao conteúdo (prepareEdits) e às letras das fontes embutidas do PDF/A (pdfa-fonts.js): a letra tirada pela tarja não
+ * fica nem no programa da fonte.
  * @param {object} page uma página de buildPdf (foto ou texto)
  */
 export function redactedEdits(page) {
-  return page.copy ? [] : [...cutEdits(page), ...overEdits(page)];
+  return page.copy ? [] : layersOf(page, pageCovers(page)).flatMap((layer) => layer.edits);
 }
 
 // A página como aparece, em pontos.
@@ -277,21 +279,33 @@ function visibleOf(page) {
   return sideways ? { width: page.height, height: page.width } : { width: page.width, height: page.height };
 }
 
-// As edições da pessoa, sem o que fica sob as tarjas.
-const cutEdits = (page) => (page.edits?.length ? redactEdits(page.edits, pageCovers(page), visibleOf(page)) : []);
+// As camadas da página (stackLayers): as edições da pessoa e as tarjas, com o texto escrito nelas
+// (replacementEdits, em edit-text.js), na ordem de criação.
+function layersOf(page, covers) {
+  const visible = visibleOf(page);
+  return stackLayers(page.edits, covers, visible, { over: (rects) => replacementEdits(rects, visible) });
+}
 
-// O texto escrito por cima das tarjas (replacementEdits, em edit-text.js): vai depois delas e não é cortado.
-const overEdits = (page) => (page.copy ? [] : replacementEdits(pageCovers(page), visibleOf(page)));
-
-// Edições de uma foto ou página de texto: os operadores, os recursos que eles pedem, as tarjas que vão por cima e o
-// texto por cima das tarjas. null sem nada a desenhar.
+// Edições de uma foto ou página de texto: os operadores das edições e das tarjas, na ordem de criação, e os recursos
+// que eles pedem. null sem edição nem texto nas tarjas (aí as tarjas vão sozinhas: nos pixels da foto, ou por cima de
+// tudo na página de texto).
 function prepareEdits(page) {
   const covers = pageCovers(page);
+  const layers = layersOf(page, covers);
+  if (!layers.some((layer) => layer.edits.length)) return null;
+  // A caixa de cada tarja: na foto, pela tarja levada para a folha; na página de texto, pelo item dela (antes do giro),
+  // na mesma ordem de pageCovers.
+  const boxes = new Map();
+  if (page.jpeg) {
+    for (const r of covers) boxes.set(r, `q ${fillOf(r)} rg ${coverBox(r.x0 * page.width, (1 - r.y1) * page.height, r.x1 * page.width, (1 - r.y0) * page.height)} f Q`);
+  } else {
+    page.items.filter((item) => item.type === 'redaction').forEach((item, i) => boxes.set(covers[i], itemBox(page, item)));
+  }
   const res = resourceCollector();
   const frame = { box: [0, 0, page.width, page.height], rotate: page.jpeg ? 0 : page.rotation ?? 0 };
-  const ops = editsContent(cutEdits(page), frame, res);
-  const over = editsContent(overEdits(page), frame, res);
-  return ops || over ? { ops, over, res, covers } : null;
+  const ops = layers.flatMap(({ rects, edits }) => [...rects.map((rect) => boxes.get(rect)), editsContent(edits, frame, res)])
+    .filter(Boolean).join('\n');
+  return { ops, res };
 }
 
 // Recursos das edições de uma página, como entradas dos dicionários (" /Ed1 12 0 R"), e o /ExtGState inteiro.
@@ -368,7 +382,7 @@ function assemble(pages, signature, { pdfa = false, fonts = null } = {}) {
 
   // Edições das fotos e das páginas de texto: o conteúdo de cada uma e o que ele pede. As fontes entram com as das
   // páginas (uma vez só no arquivo); imagens, formulários e máscaras, uma vez só pela chave, mesmo em várias páginas.
-  const edited = pages.map((page) => (page.copy || (!page.edits?.length && !overEdits(page).length) ? null : prepareEdits(page)));
+  const edited = pages.map((page) => (page.copy ? null : prepareEdits(page)));
   const editIds = new Map();
   for (const prepared of edited) {
     if (!prepared) continue;
@@ -468,7 +482,7 @@ function assemble(pages, signature, { pdfa = false, fonts = null } = {}) {
       const pictures = [...new Set(page.items.filter((item) => item.type === 'image').map((item) => item.jpeg))]
         .map((jpeg) => ` ${imageNames.get(jpeg)} ${imageIds.get(jpeg)} 0 R`).join('') + extra.xobjects;
       const rotate = page.rotation ? ` /Rotate ${page.rotation}` : '';
-      const content = textContent(page, fontNames, imageNames, edited[i]?.ops, edited[i]?.over); // só ASCII: o tamanho em caracteres é o tamanho em bytes
+      const content = textContent(page, fontNames, imageNames, edited[i]?.ops ?? null); // só ASCII: o tamanho em caracteres é o tamanho em bytes
       object(id,
         `<< /Type /Page /Parent 2 0 R ${mediaBox}${rotate}` +
         ` /Resources <<${fonts ? ` /Font <<${fonts} >>` : ''}${pictures ? ` /XObject <<${pictures} >>` : ''}${extra.states} >> /Contents ${id + 1} 0 R${annots} >>`);
@@ -479,13 +493,9 @@ function assemble(pages, signature, { pdfa = false, fonts = null } = {}) {
     const { x, y, w, h } = page.box;
     const ocr = page.ocr?.length ? fontNames.get(OCR_FONT) : null;
     let content = `q ${num(w)} 0 0 ${num(h)} ${num(x)} ${num(y)} cm /Im0 Do Q`;
-    if (edited[i]) {
-      // Edições por cima da imagem, por cima delas as tarjas da imagem de novo (nos pixels elas já estão), cada uma
-      // na cor dela, e por cima de tudo o texto escrito nas tarjas.
-      const { ops, over, covers } = edited[i];
-      const boxes = covers.map((r) => `q ${fillOf(r)} rg ${coverBox(r.x0 * page.width, (1 - r.y1) * page.height, r.x1 * page.width, (1 - r.y0) * page.height)} f Q`);
-      content += [ops, ...boxes, over].filter(Boolean).map((part) => `\n${part}`).join('');
-    }
+    // Edições por cima da imagem, com as tarjas da imagem de novo (nos pixels elas já estão), cada uma na cor dela e
+    // com o texto escrito nela, na ordem de criação: a edição criada depois de uma tarja fica por cima dela.
+    if (edited[i]?.ops) content += `\n${edited[i].ops}`;
     if (ocr) content += `\n${ocrLayer(page.ocr, { box: [x, y, x + w, y + h], width: w, height: h }, ocr)}`; // só ASCII
     const fontEntries = (ocr ? ` ${ocr} ${fontIds.get(OCR_FONT)} 0 R` : '') + extra.fonts;
     const font = fontEntries ? ` /Font <<${fontEntries} >>` : '';

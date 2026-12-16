@@ -17,10 +17,12 @@
 //   página (pdf.js; copyPages, em pdf-reader.js) grava os objetos, com nomes que a página ainda não usa.
 // - editCharacters: letras por fonte, para as fontes embutidas do PDF/A (pdfa-fonts.js).
 // - redactEdits: o que sai do arquivo sob as tarjas (o tipo com texto implementa redact).
+// - stackLayers: edições e tarjas na ordem em que foram criadas (order, #52): o que é feito depois fica por cima.
 // - fileExtras: "em todas as páginas" (all-pages.js), as edições a mais de cada página de cada arquivo gerado.
 
 /**
- * @typedef {{type: string, x0: number, y0: number, x1: number, y1: number, turn?: number}} Edit
+ * @typedef {{type: string, x0: number, y0: number, x1: number, y1: number, turn?: number, order?: number}} Edit
+ *   order: quando foi criada (nextOrder), para ficar por cima das tarjas criadas antes (#52)
  * @typedef {{w: number, h: number}} Size medidas do quadro da edição de pé, em pontos
  *
  * @typedef {object} EditType
@@ -317,21 +319,82 @@ export function pdfValue(value, refOf) {
 
 /**
  * Edições que vão para o arquivo, com as tarjas (na página como aparece): o tipo que sabe tirar o que fica sob elas
- * (redact) tira; dos outros, sai a edição inteira sob uma tarja, e a que só encosta fica (a tarja vai por cima).
+ * (redact) tira; dos outros, sai a edição inteira sob uma tarja, e a que só encosta fica (a tarja vai por cima). Só
+ * contam as tarjas que apagam a edição (coversOf): a criada antes dela não tira nada (#52).
  * @param {Edit[]} edits
- * @param {Array<{x0: number, y0: number, x1: number, y1: number}>} rects
+ * @param {Array<{x0: number, y0: number, x1: number, y1: number, order?: number}>} rects
  * @param {{width: number, height: number}} [page] a página como aparece, em pontos (para o tipo medir as letras)
  */
 export function redactEdits(edits, rects, page) {
   if (!rects?.length) return edits ?? [];
   return (edits ?? []).flatMap((edit) => {
-    const type = editType(edit.type);
-    if (type?.redact && page) return type.redact(edit, rects, page);
-    if (rects.some((r) => covers(r, edit))) return [];
-    // Tipo que não sabe tirar o que fica sob a tarja e é pego só em parte: nada sai (a tarja nunca só cobre).
-    if (rects.some((r) => overlaps(r, edit))) throw new Error(`A edição (${edit.type}) sob a tarja não pôde ser apagada`);
-    return [edit];
+    const hit = coversOf(edit, rects);
+    if (!hit.length) return [edit];
+    return redactOne(edit, hit, page);
   });
+}
+
+function redactOne(edit, rects, page) {
+  const type = editType(edit.type);
+  if (type?.redact && page) return type.redact(edit, rects, page);
+  if (rects.some((r) => covers(r, edit))) return [];
+  // Tipo que não sabe tirar o que fica sob a tarja e é pego só em parte: nada sai (a tarja nunca só cobre).
+  if (rects.some((r) => overlaps(r, edit))) throw new Error(`A edição (${edit.type}) sob a tarja não pôde ser apagada`);
+  return [edit];
+}
+
+// ---------- Ordem de criação (#52) ----------
+// O que é feito depois fica por cima. Cada tarja e cada edição guarda quando foi criada (order, de um contador da
+// sessão: nada é salvo fora da aba). A tarja apaga o original e as edições criadas antes dela; a edição criada depois
+// fica por cima dela, inteira. Mover, mudar o tamanho ou o texto não muda a ordem. Sem ordem (nas duas), a tarja apaga,
+// como antes: a edição sem ordem fica embaixo de tudo, e a tarja sem ordem, em cima.
+
+let lastOrder = 0;
+
+/** A ordem de uma edição ou tarja que acabou de ser criada. */
+export const nextOrder = () => ++lastOrder;
+
+/** A edição foi criada depois da tarja (as duas têm ordem): fica por cima dela, inteira. */
+export const isAbove = (edit, rect) => edit.order > rect.order;
+
+/** As tarjas que apagam a edição: as criadas depois dela e as sem ordem. */
+export const coversOf = (edit, rects) => (rects ?? []).filter((rect) => !isAbove(edit, rect));
+
+/**
+ * As camadas da página, de baixo para cima, pela ordem de criação: cada uma com as tarjas (pintadas primeiro) e as
+ * edições que vão por cima delas. Cada edição sai sem o que as tarjas criadas depois dela apagam (cut); o texto escrito
+ * numa tarja (over) é parte dela e só as tarjas criadas depois da dela o apagam. Tarjas seguidas, sem edição entre
+ * elas, ficam na mesma camada: as caixas antes, o texto delas depois (como antes do #52).
+ * @param {Edit[]} edits
+ * @param {object[]} rects as tarjas, de 0 a 1 na página como aparece (os mesmos objetos voltam nas camadas)
+ * @param {{width: number, height: number}} page a página como aparece, em pontos
+ * @param {{over?: (rects: object[]) => Edit[], cut?: (edits: Edit[], rects: object[]) => Edit[]}} [options] over: o
+ *   texto escrito nas tarjas (replacementEdits, em edit-text.js); cut: como as tarjas apagam as edições (redactEdits)
+ * @returns {Array<{rects: object[], edits: Edit[]}>}
+ */
+export function stackLayers(edits, rects, page, { over = () => [], cut = (list, hit) => redactEdits(list, hit, page) } = {}) {
+  const all = rects ?? [];
+  const items = [
+    ...(edits ?? []).map((edit) => ({ key: edit.order ?? -Infinity, edit })),
+    ...all.map((rect) => ({ key: rect.order ?? Infinity, rect })),
+  ].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const layers = [];
+  for (const { edit, rect } of items) {
+    let last = layers.at(-1);
+    if (rect) {
+      if (!last || last.plain) layers.push((last = { rects: [], edits: [], plain: false }));
+      last.rects.push(rect);
+      const later = all.filter((other) => other.order > rect.order);
+      const written = over([rect]);
+      last.edits.push(...(later.length ? cut(written, later) : written));
+    } else {
+      if (!last) layers.push((last = { rects: [], edits: [], plain: true }));
+      last.plain = true;
+      const hit = coversOf(edit, all);
+      last.edits.push(...(hit.length ? cut([edit], hit) : [edit]));
+    }
+  }
+  return layers.map(({ rects: list, edits: drawn }) => ({ rects: list, edits: drawn }));
 }
 
 const covers = (r, edit) => edit.x0 >= r.x0 && edit.y0 >= r.y0 && edit.x1 <= r.x1 && edit.y1 <= r.y1;
