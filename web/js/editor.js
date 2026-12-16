@@ -22,7 +22,7 @@ import {
 import { arrowFromLine, inkFromStrokes, inkStrokes, DEFAULT_COLOR, DEFAULT_WIDTH } from './edit-shapes.js';
 import './edit-types.js';
 import { t, plural } from './i18n.js';
-import { paintStack } from './edit-text.js';
+import { paintStack, ensurePageTextFonts } from './edit-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 
 /**
@@ -344,6 +344,9 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     zoom.attach({ surface, base: wholePage, resized, cancel: cancelDrag, focus: () => (selected >= 0 ? centerOf(items[selected]) : null) });
     fit();
     chooseTool(tool, { announce: false }); // a ferramenta da página anterior continua (marcar ✓ em várias páginas)
+    ensurePageTextFonts(items, redactions).then(() => {
+      if (active()) paint();
+    }).catch(() => {});
     say(items.length
       ? t('Toque ou clique numa edição para selecionar, ou escolha uma ferramenta. O que você acrescenta fica fixo no PDF.')
       : t('Escolha uma ferramenta e desenhe na página. O que você acrescenta fica fixo no PDF.'));

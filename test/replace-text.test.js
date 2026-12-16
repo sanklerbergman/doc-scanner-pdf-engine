@@ -89,7 +89,21 @@ test('família da letra pelo nome da fonte', () => {
   assert.equal(familyOf('Courier'), 'mono');
   assert.equal(familyOf('Helvetica-Bold'), 'sans');
   assert.equal(familyOf('ArialMT'), 'sans');
+  assert.equal(familyOf('ABCDEE+Calibri'), 'carlito');
+  assert.equal(familyOf('Carlito-Regular'), 'carlito');
+  assert.equal(familyOf('ABCDEE+Cambria'), 'caladea');
+  assert.equal(familyOf('Caladea-Regular'), 'caladea');
+  assert.equal(familyOf('ABCDEE+Calibri', 'sans-serif'), 'carlito');
+  assert.equal(familyOf('ABCDEE+Cambria', 'sans-serif'), 'caladea');
+  assert.equal(familyOf('ABCDEE+FonteDesconhecida', 'serif'), 'serif');
   assert.equal(familyOf(undefined), 'sans');
+  // OCR não envia family: fica undefined para o painel manter a última escolha.
+  const [ocrTarget] = textTargets([{ str: 'Cuiabá', x0: 0.1, x1: 0.2, y0: 0.1, y1: 0.12, line: 0, words: true }]);
+  assert.equal(ocrTarget.family, undefined);
+  // PDF com Calibri mantém 'carlito' na tarja de troca.
+  const [calibriTarget] = textTargets([piece('Cuiabá', 0.1, 0.2, 0.1, { family: familyOf('ABCDEE+Calibri') })]);
+  assert.equal(calibriTarget.family, 'carlito');
+  assert.equal(replacementMark(calibriTarget).family, 'carlito');
 });
 
 test('texto por cima com o tamanho do original: o mesmo, ou menor se não couber na largura; sem ele, o maior que cabe', () => {

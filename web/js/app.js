@@ -11,7 +11,7 @@ import { paintRedactions, rotateRedactions, toUnrotated, toRotatedRects, redactL
 import { findInPieces, padRect, TYPE_LABELS } from './find-data.js';
 import { textTargets, familyOf } from './replace-text.js';
 import { plainText, linesText, documentText, looksLikeForm } from './page-text.js';
-import { textWidth } from './fonts.js';
+import { textWidth, isExtraFont } from './fonts.js';
 import { STAMP_POSITIONS, stampLayout, placeStamp, stampPageIndex, stampCharacters } from './stamp.js';
 import { ocrWorkers, progressNote } from './ocr-plan.js';
 import { suggestName, safeName, needsSafeName } from './suggest-name.js';
@@ -1737,9 +1737,8 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       return !edits.length && !covers ? built : { ...built, ...(edits.length ? { edits } : {}), ...covers };
     };
 
-    // PDF/A com página de Word, com texto nas edições ou com carimbo: as fontes vão embutidas, só com as letras usadas
-    // (as mesmas para todos os arquivos). O carimbo leva as letras do nome e todas as que a data e a hora da assinatura
-    // podem usar.
+    // Fontes embutidas: com PDF/A, toda fonte usada (Word, edições, carimbo); fora do PDF/A, só as fontes extras das
+    // edições (Carlito, Caladea e Caveat), inclusive nas páginas copiadas de outro PDF.
     let fonts = null;
     const fontPages = groups.flatMap((group, g) => group.map((i, p) => pages[i] && withEdits(pages[i], list[i], editsIn(g, p))))
       .filter(Boolean);
@@ -1749,16 +1748,25 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       const { cutImages } = await import('./edit-image.js');
       await cutImages(fontPages);
     }
+    const extraChars = new Map(signer && stamp ? stampCharacters(signer.name) : []);
+    groups.forEach((group, g) => group.forEach((i, p) => {
+      if (pages[i]) return; // já entra por fontPages
+      for (const [font, text] of editCharacters(editsIn(g, p))) {
+        if (isExtraFont(font)) extraChars.set(font, (extraChars.get(font) ?? '') + text);
+      }
+    }));
+    const hasExtra = (map) => [...map.keys()].some(isExtraFont);
+    const needsExtra = hasExtra(extraChars) || fontPages.some((page) => hasExtra(editCharacters(redactedEdits(page))));
     // As letras das edições contam como vão para o arquivo, sem as tiradas pelas tarjas (redactedEdits, em pdf.js).
-    if (pdfa && (list.some(isDocument) || (signer && stamp) || fontPages.some((page) => editCharacters(redactedEdits(page)).size))) {
-      announce(t('Preparando as fontes do PDF/A…'));
+    const needsPdfa = pdfa && (list.some(isDocument) || (signer && stamp) || fontPages.some((page) => editCharacters(redactedEdits(page)).size));
+    if (needsPdfa || needsExtra) {
+      announce(pdfa ? t('Preparando as fontes do PDF/A…') : t('Preparando as fontes do texto…'));
       const { embedFonts } = await loadPdfaFonts().catch(() => {
-        throw fontError();
+        throw fontError(pdfa);
       });
-      const extra = signer && stamp ? stampCharacters(signer.name) : undefined;
-      fonts = await embedFonts(fontPages, extra).catch((err) => {
+      fonts = await embedFonts(fontPages, extraChars, { all: pdfa }).catch((err) => {
         if (!(err instanceof TypeError) && err?.name !== 'TrueTypeError') throw err;
-        throw fontError();
+        throw fontError(pdfa);
       });
     }
 
@@ -1826,6 +1834,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
           ocr: useOcr ? scannedWords(list, doc) : undefined,
           edits: editedCopies.get(doc),
           fill: fills.get(doc),
+          fonts,
         })]));
         return group.map((i, p) => {
           const page = list[i];
@@ -1967,7 +1976,9 @@ const redactionError = (message) => Object.assign(new Error(message), { name: 'R
 const ocrError = (message) => Object.assign(new Error(message), { name: 'OcrError' });
 // Página de PDF que o PDF.js não leu ou não desenhou para o OCR: a cópia do texto troca a mensagem por uma curta.
 const pdfPageError = (message) => Object.assign(ocrError(message), { pdfPage: true });
-const fontError = () => Object.assign(new Error(t('Não deu para carregar as fontes do PDF/A. Confira a conexão e tente de novo.')), { name: 'FontError' });
+const fontError = (pdfa = true) => Object.assign(new Error(pdfa
+  ? t('Não deu para carregar as fontes do PDF/A. Confira a conexão e tente de novo.')
+  : t('Não deu para carregar as fontes do texto. Confira a conexão e tente de novo.')), { name: 'FontError' });
 
 // Página de PDF: a que já tem texto (o PDF.js acha texto nela) fica como está; a escaneada, só com imagem, é
 // desenhada pelo PDF.js na resolução do OCR e lida como aparece no app (com o /Rotate dela e o giro escolhido).
@@ -2804,13 +2815,13 @@ async function pageTextTargets(page, { signal, progress }) {
   }
   if (page.kind === 'pdf') {
     const tools = await loadPdfTools();
-    const { items } = await tools.pdfPageTextItems(page.doc, page.index).catch(() => {
+    const { items } = await tools.pdfPageTextItems(page.doc, page.index, { fonts: true }).catch(() => {
       throw copyError(t('Não deu para ler o texto desta página. Confira a conexão e tente de novo.'));
     });
     if (items.length) {
       // Trecho inclinado (quad): a caixa reta passa da altura da letra, e o texto novo sai do maior tamanho que cabe.
       const pieces = items.map((item) => ({
-        str: item.str, x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1, family: familyOf(item.family),
+        str: item.str, x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1, family: familyOf(item.font, item.family),
         ...(item.quad ? {} : { size: item.y1 - item.y0 }),
       }));
       return finish(toRotatedRects(pieces, page.rotation ?? 0));

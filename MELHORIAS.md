@@ -63,6 +63,7 @@ Cada uma vira issue quando houver pedido ou decisão do dono.
 - Rubricar um PDF assinado mantendo a assinatura (anotação numa atualização incremental, com a permissão do autor)
 - Formulário que continua editável depois de preenchido; preencher mantendo a assinatura de outra pessoa (`DocMDP` 2, atualização incremental)
 - Carimbo da assinatura no lugar do campo de assinatura vazio do formulário
+- **Descobrir a fonte pelo OCR** (foto ou PDF escaneado): hoje o Tesseract lê só o texto, sem informar a fonte, e o Trocar texto abre com a última escolha; estudar como identificar a letra sem errar em foto ruim (#53)
 
 ### Da comparação com os grandes do mercado (2026-11-16)
 

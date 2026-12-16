@@ -11,7 +11,7 @@
 // Nenhum metadado é gravado (sem /Info, sem datas, sem "Producer"). A única data possível é a hora da assinatura
 // (/M), e só quando a pessoa assina (buildPdfToSign). Com a opção PDF/A, entra só a identificação do padrão (XMP com
 // pdfaid), o perfil de cor sRGB e o /ID, tirado do próprio conteúdo.
-import { winAnsiCode } from './fonts.js';
+import { winAnsiCode, isExtraFont } from './fonts.js';
 import { srgbProfile } from './icc.js';
 import { md5 } from './md5.js';
 import { buildStamp, stampPageIndex, STAMP_FONTS } from './stamp.js';
@@ -388,7 +388,7 @@ function assemble(pages, signature, { pdfa = false, fonts = null } = {}) {
     if (!prepared) continue;
     for (const font of prepared.res.fonts.values()) {
       if (fontIds.has(font)) continue;
-      if (!STANDARD_FONTS.includes(font)) throw new Error(`Fonte desconhecida: ${font}`);
+      if (!STANDARD_FONTS.includes(font) && !isExtraFont(font)) throw new Error(`Fonte desconhecida: ${font}`);
       fontIds.set(font, nextId++);
       fontNames.set(font, `/F${fontIds.size}`);
     }
@@ -428,18 +428,22 @@ function assemble(pages, signature, { pdfa = false, fonts = null } = {}) {
     throw new Error('O carimbo usa uma letra que não está na fonte embutida');
   }
   const appearanceId = stamp ? nextId++ : 0;
-  // PDF/A com página de Word ou com carimbo: cada fonte vai embutida (pdfa-fonts.js), com o descritor, o programa da
-  // fonte e o mapa para Unicode.
+  // Fontes embutidas (pdfa-fonts.js): com o PDF/A, toda fonte usada no texto; fora do PDF/A, só as fontes extras
+  // (Carlito, Caladea e Caveat), que o leitor de PDF não tem.
   const embedded = new Map();
-  if (pdfa && fonts) {
+  if (fonts) {
     for (const font of fontIds.keys()) {
-      if (fonts.has(font)) embedded.set(font, { font: fonts.get(font), descriptor: nextId++, file: nextId++, unicode: nextId++ });
+      if ((pdfa || isExtraFont(font)) && fonts.has(font)) {
+        embedded.set(font, { font: fonts.get(font), descriptor: nextId++, file: nextId++, unicode: nextId++ });
+      }
     }
   }
 
-  // Com o PDF/A, toda fonte das edições vai embutida: sem ela, nada sai.
-  if (pdfa && edited.some((prepared) => [...(prepared?.res.fonts.values() ?? [])].some((font) => !embedded.has(font)))) {
-    throw new Error('O PDF/A precisa das fontes das edições embutidas, que não foram preparadas');
+  // Com o PDF/A, toda fonte das edições vai embutida; fora do PDF/A, as fontes extras também: sem elas, nada sai.
+  if (edited.some((prepared) => [...(prepared?.res.fonts.values() ?? [])].some((font) => (pdfa || isExtraFont(font)) && !embedded.has(font)))) {
+    throw new Error(pdfa
+      ? 'O PDF/A precisa das fontes das edições embutidas, que não foram preparadas'
+      : 'As fontes das edições precisam ir embutidas, mas não foram preparadas');
   }
 
   // Página copiada pode usar recursos de versões mais novas do formato (transparência, JPEG 2000…). A assinatura

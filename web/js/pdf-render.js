@@ -119,17 +119,23 @@ function tiltedBox(item, viewport, height) {
  * @returns {Promise<{items: Array<{str: string, x0: number, y0: number, x1: number, y1: number, family: string}>,
  *   width: number, height: number}>}
  */
-export async function pageTextItems(key, bytes, index) {
+export async function pageTextItems(key, bytes, index, { fonts = false } = {}) {
   const doc = await load(key, bytes);
   const page = await doc.getPage(index + 1);
   try {
     const viewport = page.getViewport({ scale: 1 });
     const { items, styles } = await page.getTextContent();
+    if (fonts && items.some((item) => item.str?.trim() && item.fontName && !page.commonObjs.has(item.fontName))) {
+      await page.getOperatorList();
+    }
+    const fontNameOf = (id) => (id && page.commonObjs.has(id) ? page.commonObjs.get(id)?.name ?? '' : '');
     return {
       width: viewport.width,
       height: viewport.height,
       items: items.filter((item) => item.str?.trim()).map((item) => ({
-        str: item.str, ...itemBox(item, viewport), family: styles[item.fontName]?.fontFamily ?? 'sans-serif',
+        str: item.str, ...itemBox(item, viewport),
+        family: styles[item.fontName]?.fontFamily ?? 'sans-serif',
+        ...(fonts ? { font: fontNameOf(item.fontName) } : {}),
       })),
     };
   } finally {

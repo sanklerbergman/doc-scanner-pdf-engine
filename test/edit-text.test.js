@@ -5,10 +5,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  winAnsiText, droppedMessage, textBox, textEdit, retext, editTextSize, textFont, pageNumber, allPagesText, NUMBER_FORMATS,
+  winAnsiText, droppedMessage, textBox, textEdit, retext, editTextSize, textFont, textOpacity, nearestTextSize,
+  nearestTextOpacity, pageNumber, allPagesText, NUMBER_FORMATS, TEXT_SIZES, TEXT_FAMILIES, TEXT_OPACITIES,
 } from '../web/js/edit-text.js';
 import { editsContent, resourceCollector, redactEdits, rotateEdits, fileExtras, editCharacters, editType } from '../web/js/edits.js';
-import { textWidth, winAnsiCode } from '../web/js/fonts.js';
+import { textWidth, winAnsiCode, loadExtraFontBytes } from '../web/js/fonts.js';
+import { readTrueType } from '../web/js/ttf.js';
+import { inflate } from '../web/js/inflate.js';
 import { layoutPage, buildPdf as buildRaw } from '../web/js/pdf.js';
 import { openPdf, copyPages } from '../web/js/pdf-reader.js';
 import { embedFonts, usedCharacters } from '../web/js/pdfa-fonts.js';
@@ -209,4 +212,116 @@ test('painel acima do teclado virtual: quanto da tela o teclado cobre', () => {
   assert.equal(keyboardOverlap(664, { height: 360, offsetTop: 0 }), 304);
   assert.equal(keyboardOverlap(664, { height: 360, offsetTop: 40 }), 264, 'a tela rolou para mostrar o campo');
   assert.equal(keyboardOverlap(664, { height: 700, offsetTop: 0 }), 0);
+});
+
+test('tamanhos, famílias, intensidades e arredondamento ao reabrir (#53)', () => {
+  assert.deepEqual(TEXT_SIZES, [8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 24, 32, 40, 48]);
+  assert.deepEqual(TEXT_OPACITIES, [1, 0.75, 0.5, 0.25]);
+  assert.deepEqual(Object.keys(TEXT_FAMILIES), ['sans', 'serif', 'mono', 'carlito', 'caladea', 'caveat']);
+  assert.deepEqual(['carlito', 'caladea', 'caveat'].map(textFont), ['Carlito', 'Caladea', 'Caveat']);
+  assert.equal(nearestTextSize(11.4), 11);
+  assert.equal(nearestTextSize(11.6), 12);
+  assert.equal(nearestTextSize(5), 8);
+  assert.equal(nearestTextSize(99), 48);
+  assert.equal(nearestTextOpacity(0.5), 0.5);
+  assert.equal(nearestTextOpacity(0.8), 0.75);
+});
+
+test('intensidade e outra cor: /ca só abaixo de 100%, texto antigo sem intensidade sai em 100% (#53)', async () => {
+  // Texto antigo (sem campo opacity): 100%, sem ExtGState de transparência.
+  const old = { type: 'text', x0: 0.1, y0: 0.1, x1: 0.4, y1: 0.14, text: 'Campinas', family: 'sans', color: '#000000' };
+  assert.equal(textOpacity(old), 1);
+  const resFull = resourceCollector();
+  const opsFull = editsContent([old], { box: [0, 0, A4.width, A4.height] }, resFull);
+  assert.equal(resFull.states.size, 0, 'em 100%, nenhum ExtGState');
+  assert.doesNotMatch(opsFull, / gs\b/);
+
+  const fullPdf = latin1(buildPdf([photoPage({ edits: [textEdit({ text: 'Campinas', size: 11, color: '#000000', opacity: 1 }, [0.5, 0.5], A4)] })]));
+  assert.doesNotMatch(fullPdf, /\/ExtGState/);
+
+  // Intensidades abaixo de 100% e outra cor (#6b7280): ExtGState com /ca correspondente e cor RGB certa.
+  for (const opacity of [0.75, 0.5, 0.25]) {
+    const edit = textEdit({ text: 'rascunho', size: 13, color: '#6b7280', opacity }, [0.5, 0.5], A4);
+    assert.equal(edit.opacity, opacity);
+    const res = resourceCollector();
+    const ops = editsContent([edit], { box: [0, 0, A4.width, A4.height] }, res);
+    assert.equal(res.states.size, 1);
+    const [[name, state]] = [...res.states.entries()];
+    assert.equal(state.ca, opacity);
+    assert.ok(ops.includes(`/${name} gs`), ops);
+    assert.ok(ops.includes('0.42 0.447 0.502 rg'), 'cor #6b7280 em RGB');
+    const pdf = buildPdf([photoPage({ edits: [edit] })]); // conferido pelo qpdf
+    assert.match(latin1(pdf), new RegExp(`/ExtGState << /${name} << /Type /ExtGState /ca ${opacity} /CA ${opacity} >> >>`));
+  }
+
+  // Reabrir e voltar para 100% limpa a transparência.
+  const half = textEdit({ text: 'rascunho', size: 13, color: '#6b7280', opacity: 0.5 }, [0.5, 0.5], A4);
+  const back = retext(half, { text: 'final', size: 14, color: '#112233', opacity: 1 }, A4);
+  assert.equal(back.opacity, undefined);
+  assert.equal(textOpacity(back), 1);
+  assert.equal(back.color, '#112233');
+});
+
+test('Carlito, Caladea e Caveat: arquivos servidos <= 800 KB, larguras batem com o .ttf e saem embutidas como subconjunto com ToUnicode (com ou sem PDF/A e em PDF copiado) (#53)', async () => {
+  const specs = [
+    ['carlito', 'Carlito', 'Carlito-Regular'],
+    ['caladea', 'Caladea', 'Caladea-Regular'],
+    ['caveat', 'Caveat', 'Caveat-Regular'],
+  ];
+  // Tamanho máximo de 800 KB por arquivo servido e larguras WinAnsi iguais às do .ttf.
+  for (const [, fontName, fileBase] of specs) {
+    const served = readFileSync(new URL(`../web/vendor/fonts/${fileBase}.ttf.js`, import.meta.url));
+    assert.ok(served.length <= 800 * 1024, `${fileBase}.ttf.js tem ${served.length} bytes (> 800 KB)`);
+    const ttf = readTrueType(await loadExtraFontBytes(fontName));
+    for (const ch of 'José da Silva — ação nº 1ª R$ 1.500,00 €') {
+      assert.equal(textWidth(ch, fontName, 1000), ttf.width(ch.codePointAt(0)), `${fontName} "${ch}"`);
+    }
+  }
+
+  // Sem PDF/A: as 3 fontes novas vão sempre embutidas como subconjunto + ToUnicode; Helvetica continua Type1 sem embutir.
+  const edits = [
+    textEdit({ text: 'José da Silva', size: 15, family: 'caveat', color: '#1d4ed8' }, [0.5, 0.25], A4),
+    textEdit({ text: 'Calibri ação', size: 11, family: 'carlito', color: '#000000' }, [0.5, 0.45], A4),
+    textEdit({ text: 'Cambria nº 1ª', size: 13, family: 'caladea', color: '#6b7280', opacity: 0.5 }, [0.5, 0.65], A4),
+    textEdit({ text: 'Padrão', size: 12, family: 'sans' }, [0.5, 0.8], A4),
+  ];
+  const pages = [photoPage({ edits })];
+  assert.throws(() => buildRaw(pages), /precisam ir embutidas/);
+
+  const extraFonts = await embedFonts(pages, undefined, { all: false });
+  assert.deepEqual([...extraFonts.keys()].sort(), ['Caladea', 'Carlito', 'Caveat'], 'fora do PDF/A, não carrega nem embute Liberation');
+  const plainPdf = buildPdf(pages, { fonts: extraFonts }); // conferido pelo qpdf
+  const doc = await openPdf(plainPdf);
+  const pageFonts = doc.resolve(doc.resolve(doc.pages[0].attrs.Resources).get('Font'));
+  const byBase = new Map([...pageFonts.values()].map((ref) => [doc.resolve(ref).get('BaseFont').value, doc.resolve(ref)]));
+
+  assert.equal(byBase.get('Helvetica')?.get('Subtype').value, 'Type1', 'Helvetica continua sem embutir fora do PDF/A');
+  for (const [, , fileBase] of specs) {
+    const entry = [...byBase.entries()].find(([name]) => new RegExp(`^[A-Z]{6}\\+${fileBase}$`).test(name));
+    assert.ok(entry, `${fileBase} embutida no PDF sem PDF/A`);
+    const [, fontDict] = entry;
+    assert.equal(fontDict.get('Subtype').value, 'TrueType');
+    assert.equal(fontDict.get('Encoding').value, 'WinAnsiEncoding');
+    const file = doc.resolve(doc.resolve(fontDict.get('FontDescriptor')).get('FontFile2'));
+    assert.equal(file.dict.get('Filter').value, 'FlateDecode');
+    const subset = readTrueType(await inflate(file.data, 'deflate', 2 * 1024 * 1024));
+    const unicode = latin1(doc.resolve(fontDict.get('ToUnicode')).data);
+    assert.match(unicode, /beginbfchar/);
+    const sample = fileBase.startsWith('Caveat') ? 'José da Silva' : fileBase.startsWith('Carlito') ? 'Calibri ação' : 'Cambria nº 1ª';
+    for (const ch of sample) {
+      assert.ok(subset.glyphOf(ch.codePointAt(0)), `"${ch}" no subconjunto de ${fileBase}`);
+      const codeHex = winAnsiCode(ch).toString(16).toUpperCase().padStart(2, '0');
+      const cpHex = ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+      assert.ok(unicode.includes(`<${codeHex}> <${cpHex}>`), `"${ch}" no ToUnicode de ${fileBase}`);
+    }
+  }
+
+  // Página copiada de PDF existente com texto nas 3 fontes novas: também embute subconjunto + ToUnicode e qpdf aprova.
+  const origDoc = await openPdf(rotated());
+  const copy = copyPages(origDoc, [0], { edits: new Map([[0, { edits, rotation: 0 }]]), fonts: extraFonts });
+  const copiedPdf = buildPdf([{ copy: { source: copy, page: copy.pages.get(0) } }]); // conferido pelo qpdf
+  const copiedText = latin1(copiedPdf);
+  for (const [, , fileBase] of specs) {
+    assert.match(copiedText, new RegExp(`/BaseFont /[A-Z]{6}\\+${fileBase}\\b`), `${fileBase} embutida em PDF copiado`);
+  }
 });

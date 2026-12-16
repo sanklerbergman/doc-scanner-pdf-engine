@@ -500,6 +500,19 @@
       <p id="redact-text-title" class="edit-props-title">Texto por cima da tarja</p>
       <textarea id="redact-text" class="text-input" rows="2" maxlength="500" spellcheck="true" aria-labelledby="redact-text-title" aria-describedby="redact-text-note"></textarea>
       <p id="redact-text-note" class="field-note" role="status">O que está embaixo da tarja é apagado do PDF, e este texto vai no lugar, do maior tamanho que cabe nela. Para a letra ficar menor, deixe a tarja mais baixa.</p>
+      <div class="text-options">
+        <label class="field">
+          <span>Letra</span>
+          <select id="redact-text-family">
+            <option value="sans">Sem serifa</option>
+            <option value="serif">Com serifa</option>
+            <option value="mono">De máquina</option>
+            <option value="carlito">Como a Calibri</option>
+            <option value="caladea">Como a Cambria</option>
+            <option value="caveat">Manuscrita</option>
+          </select>
+        </label>
+      </div>
       <div class="sheet-actions">
         <button id="redact-text-clear" type="button" class="btn">Tirar o texto</button>
         <button id="redact-text-cancel" type="button" class="btn">Cancelar</button>
@@ -642,7 +655,7 @@
   <footer class="site-footer">
     <div class="wrap">
       <p>Feito pela comunidade, para a comunidade. Código aberto sob licença MIT — <a data-repo-link href="#" rel="noopener noreferrer">contribua no GitHub</a>.</p>
-      <p class="version">Versão <a data-release-link href="#" rel="noopener noreferrer">5.12.0</a></p>
+      <p class="version">Versão <a data-release-link href="#" rel="noopener noreferrer">5.13.0</a></p>
       <p class="signature"><a href="https://sankler.com.br" rel="noopener noreferrer">por <picture><source srcset="sankler-logo-reduzido-fundo-escuro.svg" media="(prefers-color-scheme: dark)"><img src="sankler-logo-reduzido-fundo-claro.svg" alt="Sankler" width="114" height="18"></picture></a></p>
     </div>
   </footer>

@@ -5,7 +5,7 @@
 // 12). Vai só o subconjunto das letras usadas (ttf.js), comprimido.
 // Carregado só quando o PDF/A está ligado e há página de Word ou carimbo; cada fonte só quando é usada.
 import { readTrueType } from './ttf.js';
-import { winAnsiCode } from './fonts.js';
+import { winAnsiCode, isExtraFont, loadExtraFontBytes } from './fonts.js';
 import { md5 } from './md5.js';
 import { OCR_FONT, ocrText } from './ocr-layer.js';
 import { editCharacters } from './edits.js';
@@ -33,12 +33,14 @@ const loaded = new Map(); // fonte → promessa da fonte lida (uma vez por aba)
 
 function loadFont(font) {
   if (!loaded.has(font)) {
-    const promise = import(`../vendor/liberation/${FILES[font]}.ttf.js`).then(({ default: base64 }) => {
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      return readTrueType(bytes);
-    });
+    const promise = (isExtraFont(font)
+      ? loadExtraFontBytes(font)
+      : import(`../vendor/liberation/${FILES[font]}.ttf.js`).then(({ default: base64 }) => {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+      })).then((bytes) => readTrueType(bytes));
     promise.catch(() => loaded.delete(font)); // sem rede e sem cache: tenta de novo na próxima vez
     loaded.set(font, promise);
   }
@@ -115,32 +117,39 @@ function toUnicode(chars) {
  */
 
 /**
- * Prepara as fontes embutidas das páginas: para cada fonte padrão usada no texto, o subconjunto da Liberation
- * equivalente, comprimido (FlateDecode), com as larguras dela (o /Widths precisa bater com a fonte embutida).
+ * Prepara as fontes embutidas das páginas: para cada fonte usada no texto, o subconjunto TrueType comprimido
+ * (FlateDecode), com as larguras dela (o /Widths precisa bater com a fonte embutida) e ToUnicode.
+ * Com `all: false` (fora do PDF/A), embute só as fontes extras (Carlito, Caladea e Caveat), sem baixar as Liberation.
  * @param {object[]} pages as páginas de buildPdf
- * @param {Map<string, string>} [extra] letras a mais, pela fonte padrão: as do carimbo da assinatura
- *   (stampCharacters, em stamp.js), que divide com o Word o mesmo objeto de fonte
- * @returns {Promise<Map<string, EmbeddedFont>>} pela fonte padrão (buildPdf, opção fonts)
+ * @param {Map<string, string>} [extra] letras a mais, pela fonte: carimbo da assinatura (stampCharacters) ou edições
+ *   de páginas copiadas de outro PDF
+ * @param {{all?: boolean}} [options] all: true embute também as fontes padrão (Liberation, para o PDF/A); false, só as extras
+ * @returns {Promise<Map<string, EmbeddedFont>>} pela fonte (buildPdf e copyPages, opção fonts)
  */
-export async function embedFonts(pages, extra) {
+export async function embedFonts(pages, extra, { all = true } = {}) {
   const out = new Map();
   for (const [font, set] of usedCharacters(pages, extra)) {
-    if (!FILES[font]) throw new Error(`Fonte sem equivalente para o PDF/A: ${font}`);
+    if (!all && !isExtraFont(font)) continue;
+    if (!FILES[font] && !isExtraFont(font)) throw new Error(`Fonte sem equivalente para embutir: ${font}`);
     const ttf = await loadFont(font);
     const chars = [...set].filter((char) => winAnsiCode(char) !== undefined).sort((a, b) => winAnsiCode(a) - winAnsiCode(b));
     if (!chars.length) continue;
     const program = ttf.subset(chars.map((char) => char.codePointAt(0)));
     const firstChar = winAnsiCode(chars[0]);
     const lastChar = winAnsiCode(chars[chars.length - 1]);
-    // Largura de cada código, como na fonte embutida: o que não é usado vai com 0, como no subconjunto.
+    // Largura de cada código, como na fonte embutida: o que não é usado (ou não tem glifo) vai com 0, como no subconjunto.
     const usedCodes = new Set(chars.map(winAnsiCode));
     const widths = [];
     for (let code = firstChar; code <= lastChar; code++) {
-      widths.push(usedCodes.has(code) ? ttf.width(WIN_ANSI.get(code).codePointAt(0)) : 0);
+      const cp = usedCodes.has(code) ? WIN_ANSI.get(code).codePointAt(0) : -1;
+      widths.push(cp >= 0 && ttf.glyphOf(cp) ? ttf.width(cp) : 0);
     }
     const scale = (v) => Math.round((v * 1000) / ttf.unitsPerEm);
     const bold = /Bold/.test(font);
     const italic = /Oblique|Italic/.test(font);
+    const serif = font.startsWith('Times') || font === 'Caladea';
+    const fixed = font.startsWith('Courier');
+    const script = font === 'Caveat';
     out.set(font, {
       baseFont: `${subsetTag(font, chars)}+${ttf.postScriptName}`,
       chars: chars.join(''),
@@ -149,8 +158,8 @@ export async function embedFonts(pages, extra) {
       length1: program.length,
       toUnicode: toUnicode(chars),
       descriptor: {
-        // Não simbólica (32), mais serifa (2), largura fixa (1) e itálico (64) conforme a fonte.
-        flags: 32 | (font.startsWith('Times') ? 2 : 0) | (font.startsWith('Courier') ? 1 : 0) | (italic ? 64 : 0),
+        // Não simbólica (32), mais serifa (2), largura fixa (1), manuscrita (8) e itálico (64) conforme a fonte.
+        flags: 32 | (serif ? 2 : 0) | (fixed ? 1 : 0) | (script ? 8 : 0) | (italic ? 64 : 0),
         bbox: ttf.bbox.map(scale),
         italicAngle: ttf.italicAngle,
         ascent: scale(ttf.ascent),

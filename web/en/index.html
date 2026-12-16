@@ -500,6 +500,19 @@
       <p id="redact-text-title" class="edit-props-title">Text on top of the redaction</p>
       <textarea id="redact-text" class="text-input" rows="2" maxlength="500" spellcheck="true" aria-labelledby="redact-text-title" aria-describedby="redact-text-note"></textarea>
       <p id="redact-text-note" class="field-note" role="status">What is under the redaction is erased from the PDF, and this text goes in its place, as large as fits in it. For smaller letters, make the redaction shorter.</p>
+      <div class="text-options">
+        <label class="field">
+          <span>Font</span>
+          <select id="redact-text-family">
+            <option value="sans">Sans serif</option>
+            <option value="serif">Serif</option>
+            <option value="mono">Typewriter</option>
+            <option value="carlito">Like Calibri</option>
+            <option value="caladea">Like Cambria</option>
+            <option value="caveat">Handwriting</option>
+          </select>
+        </label>
+      </div>
       <div class="sheet-actions">
         <button id="redact-text-clear" type="button" class="btn">Remove text</button>
         <button id="redact-text-cancel" type="button" class="btn">Cancel</button>
@@ -642,7 +655,7 @@
   <footer class="site-footer">
     <div class="wrap">
       <p>Made by the community, for the community. Open source under the MIT license — <a data-repo-link href="#" rel="noopener noreferrer">contribute on GitHub</a>.</p>
-      <p class="version">Version <a data-release-link href="#" rel="noopener noreferrer">5.12.0</a></p>
+      <p class="version">Version <a data-release-link href="#" rel="noopener noreferrer">5.13.0</a></p>
       <p class="signature"><a href="https://sankler.com.br" rel="noopener noreferrer">by <picture><source srcset="../sankler-logo-reduzido-fundo-escuro.svg" media="(prefers-color-scheme: dark)"><img src="../sankler-logo-reduzido-fundo-claro.svg" alt="Sankler" width="114" height="18"></picture></a></p>
     </div>
   </footer>

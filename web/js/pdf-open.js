@@ -145,11 +145,11 @@ export async function pdfTextBoxes(bytes, indices) {
  * @param {object} doc documento do pdf-reader
  * @param {number} index
  */
-export async function pdfPageTextItems(doc, index) {
+export async function pdfPageTextItems(doc, index, options) {
   renderer ??= import('./pdf-render.js');
   try {
     const { pageTextItems } = await renderer;
-    return await pageTextItems(doc, doc.previewBytes ?? doc.bytes, index);
+    return await pageTextItems(doc, doc.previewBytes ?? doc.bytes, index, options);
   } catch (err) {
     renderer = undefined;
     throw err;

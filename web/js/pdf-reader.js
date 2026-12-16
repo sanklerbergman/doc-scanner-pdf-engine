@@ -14,6 +14,7 @@ import { prepareLayers } from './pdf-layers.js';
 import { ocrLayer, OCR_FONT } from './ocr-layer.js';
 import { editsContent, resourceCollector, ObjectRef } from './edits.js';
 import { STANDARD_FONTS } from './pdf.js';
+import { isExtraFont } from './fonts.js';
 import './edit-types.js';
 import { t } from './i18n.js';
 
@@ -923,7 +924,7 @@ class NewRef {
  *   objects: cada objeto como uma lista de partes; {ref: i} aponta para objects[i].
  *   pages: por página, {mediaBox, cropBox, rotate, resources, contents, group}, também em partes.
  */
-export function copyPages(doc, indices, { replace, ocr, edits, fill } = {}) {
+export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {}) {
   const objects = [];
   const local = new Map(); // num no PDF de origem → posição em objects
   const queue = [];
@@ -937,6 +938,39 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill } = {}) {
 
   // Objetos pedidos pelas edições (imagem, formulário, máscara), um por chave em todas as páginas desta cópia.
   const created = new Map();
+  const createdFonts = new Map(); // fonte extra embutida → NewRef, uma vez por cópia
+  function embedCopiedFont(font, data) {
+    if (!createdFonts.has(font)) {
+      const d = data.descriptor;
+      const file = add(new PdfStream(new PdfDict([['Length1', data.length1], ['Filter', new PdfName('FlateDecode')]]), data.program));
+      const unicode = add(new PdfStream(new PdfDict(), new TextEncoder().encode(data.toUnicode)));
+      const descriptor = add(new PdfDict([
+        ['Type', new PdfName('FontDescriptor')],
+        ['FontName', new PdfName(data.baseFont)],
+        ['Flags', d.flags],
+        ['FontBBox', d.bbox],
+        ['ItalicAngle', d.italicAngle],
+        ['Ascent', d.ascent],
+        ['Descent', d.descent],
+        ['CapHeight', d.capHeight],
+        ['StemV', d.stemV],
+        ['FontFile2', new NewRef(file.ref)],
+      ]));
+      const dict = add(new PdfDict([
+        ['Type', new PdfName('Font')],
+        ['Subtype', new PdfName('TrueType')],
+        ['BaseFont', new PdfName(data.baseFont)],
+        ['FirstChar', data.firstChar],
+        ['LastChar', data.lastChar],
+        ['Widths', data.widths],
+        ['Encoding', new PdfName('WinAnsiEncoding')],
+        ['FontDescriptor', new NewRef(descriptor.ref)],
+        ['ToUnicode', new NewRef(unicode.ref)],
+      ]));
+      createdFonts.set(font, new NewRef(dict.ref));
+    }
+    return createdFonts.get(font);
+  }
   function editObject(key, { dict, data }, res) {
     if (!created.has(key)) {
       const value = toPdf(dict, res);
@@ -1073,9 +1107,13 @@ q ${matrix.map(formatNumber).join(' ')} cm /Annot${i} Do Q`;
           copy.set(key, dict);
         };
         merge('Font', [...res.fonts].map(([name, font]) => {
-          if (!STANDARD_FONTS.includes(font)) throw new Error(`Fonte desconhecida: ${font}`);
-          return [name, new PdfDict([['Type', new PdfName('Font')], ['Subtype', new PdfName('Type1')],
-            ['BaseFont', new PdfName(font)], ['Encoding', new PdfName('WinAnsiEncoding')]])];
+          if (STANDARD_FONTS.includes(font)) {
+            return [name, new PdfDict([['Type', new PdfName('Font')], ['Subtype', new PdfName('Type1')],
+              ['BaseFont', new PdfName(font)], ['Encoding', new PdfName('WinAnsiEncoding')]])];
+          }
+          if (isExtraFont(font) && fonts?.has(font)) return [name, embedCopiedFont(font, fonts.get(font))];
+          if (isExtraFont(font)) throw new Error('As fontes das edições precisam ir embutidas, mas não foram preparadas');
+          throw new Error(`Fonte desconhecida: ${font}`);
         }));
         merge('ExtGState', [...res.states].map(([name, params]) => [name, toPdf(params, res)]));
         merge('XObject', [...res.xobjects].map(([name, { key, dict, data }]) => [name, editObject(key, { dict, data }, res)]));

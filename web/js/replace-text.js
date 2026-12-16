@@ -74,7 +74,7 @@ export function textTargets(pieces) {
     }
   }
   targets.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
-  return targets.map(({ words, family, ...target }) => ({ ...target, ...(family && family !== 'sans' ? { family } : {}) }));
+  return targets.map(({ words, family, ...target }) => ({ ...target, ...(family ? { family } : {}) }));
 }
 
 /**
@@ -131,10 +131,16 @@ export function fitMark(mark, page = { width: 1, height: 1 }) {
   return x1 > mark.x1 + 1e-9 ? { mark: { ...mark, x1 }, grew: true } : { mark, grew: false };
 }
 
-/** A família da letra ('sans', 'serif' ou 'mono') pelo nome da fonte (do PDF.js ou do Word). */
-export function familyOf(name = '') {
+function matchFamily(name = '') {
+  if (/calibri|carlito/i.test(name)) return 'carlito';
+  if (/cambria|caladea/i.test(name)) return 'caladea';
   if (/mono|courier/i.test(name)) return 'mono';
   if (/sans|helvetica|arial/i.test(name)) return 'sans';
   if (/serif|times|roman|georgia|garamond/i.test(name)) return 'serif';
-  return 'sans';
+  return '';
+}
+
+/** A família da letra ('carlito', 'caladea', 'sans', 'serif' ou 'mono') pelo nome da fonte (do PDF.js ou do Word). */
+export function familyOf(name = '', fallback = '') {
+  return matchFamily(name) || matchFamily(fallback) || 'sans';
 }

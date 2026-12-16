@@ -4,7 +4,10 @@
 // (form-panel.js) e copiar o texto da página para a área de transferência.
 import { FULL_QUAD, fromRotated, toRotated, isConvex, isFullFrame } from './geometry.js';
 import { normalizeRect } from './redact.js';
-import { replacementLayout, winAnsiText, droppedMessage } from './edit-text.js';
+import {
+  replacementLayout, winAnsiText, droppedMessage, lastTextFamily, rememberTextFamily, ensureTextFont, ensurePageTextFonts,
+  TEXT_FAMILIES,
+} from './edit-text.js';
 import { followKeyboard } from './keyboard-panel.js';
 import { setupPageZoom, MAX as ZOOM_MAX } from './page-zoom.js';
 import { targetAt, replacementMark, fitMark } from './replace-text.js';
@@ -118,6 +121,7 @@ export function setupViewer({
   const redactEverywhere = $('#redact-everywhere');
   const textPanel = $('#redact-text-panel');
   const textInput = $('#redact-text');
+  const textFamily = $('#redact-text-family');
   const textNote = $('#redact-text-note');
   const copyButton = $('#viewer-copy');
   const replaceButton = $('#viewer-replace');
@@ -530,6 +534,9 @@ export function setupViewer({
     });
     fitRedact();
     drawMarks();
+    ensurePageTextFonts([], marks).then(() => {
+      if (!redact.hidden) drawMarks();
+    }).catch(() => {});
     redactReplace.hidden = !textTargets;
     if (replace && textTargets) {
       redactReplace.focus();
@@ -826,6 +833,8 @@ export function setupViewer({
     textMark = mark;
     toggleAdjust(false);
     textInput.value = mark.text ?? '';
+    const pickedFamily = mark.family ?? lastTextFamily();
+    textFamily.value = Object.hasOwn(TEXT_FAMILIES, pickedFamily) ? pickedFamily : 'sans';
     textTitle.textContent = isSwap(mark) ? t('Trocar o texto') : t('Texto por cima da tarja');
     textNote.textContent = textNoteFor(mark);
     textPanel.hidden = false;
@@ -833,6 +842,11 @@ export function setupViewer({
     stopKeyboard = followKeyboard(textPanel);
     textInput.focus();
     if (fresh) textInput.select(); // troca recém-tocada: o que a pessoa digitar substitui o original
+    if (mark.family) {
+      ensureTextFont(mark.family).then(() => {
+        if (!redact.hidden) drawMarks();
+      }).catch(() => {});
+    }
   }
 
   // focus: devolve o foco à tarja (fechar pelo Cancelar ou pelo "Pôr na tarja").
@@ -869,8 +883,14 @@ export function setupViewer({
     // A troca é uma linha só, como o original: a quebra vira espaço (a segunda linha cairia na linha de baixo).
     const { text, dropped } = winAnsiText(isSwap(mark) ? value.replace(/\s*\n\s*/g, ' ') : value);
     const clean = text.replace(/\s+$/, '');
-    if (clean.trim()) mark.text = clean;
-    else delete mark.text;
+    const pickedFamily = textFamily.value;
+    if (clean.trim()) {
+      mark.text = clean;
+      mark.family = pickedFamily;
+      rememberTextFamily(pickedFamily);
+    } else {
+      delete mark.text;
+    }
     // Troca com texto mais comprido: a tarja cresce para a direita, e a letra fica do tamanho do original.
     const { mark: fitted, grew } = fitMark(mark, redactPage());
     marks[current] = fitted;
@@ -878,6 +898,11 @@ export function setupViewer({
     fresh = null;
     closeTextPanel(false);
     drawMarks(current);
+    if (mark.text) {
+      ensureTextFont(pickedFamily).then(() => {
+        if (!redact.hidden) drawMarks();
+      }).catch(() => {});
+    }
     const note = droppedMessage(dropped);
     // A dica tem duas linhas no celular: a da troca é curta, e a da tarja que cresceu toma o lugar dela.
     const done = grew
@@ -907,6 +932,12 @@ export function setupViewer({
   }
   textInput.addEventListener('input', () => {
     textNote.textContent = droppedMessage(winAnsiText(textInput.value).dropped) || textNoteFor(textMark);
+  });
+  textFamily.addEventListener('change', () => {
+    const picked = textFamily.value;
+    ensureTextFont(picked).catch(() => {
+      if (textFamily.value === picked) textNote.textContent = t('Não deu para carregar esta letra. Confira a conexão e tente de novo.');
+    });
   });
 
   // ---------- Trocar texto (#38) ----------

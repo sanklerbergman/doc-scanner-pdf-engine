@@ -303,11 +303,16 @@ const EDITS = [
   { type: 'ink', x0: 0.1, y0: 0.8, x1: 0.5, y1: 0.9, color: '#000000', width: 2, strokes: [[[0, 0.5], [0.3, 0.1], [0.6, 0.9], [1, 0.5]], [[0.5, 0.5]]] },
 ];
 
-// Texto novo (fase 2), nas três famílias, e numeração com cabeçalho em todas as páginas.
+// Texto novo (fase 2), nas seis famílias (incluindo Carlito, Caladea e Caveat com intensidade < 100%, #53), e numeração com cabeçalho.
 const TEXTS = [
   { type: 'text', x0: 0.1, y0: 0.4, x1: 0.5, y1: 0.43, text: 'Recebido em 24/10/2026 — ação', family: 'sans', color: '#1d4ed8' },
   { type: 'text', x0: 0.1, y0: 0.5, x1: 0.4, y1: 0.53, text: 'Com serifa: “citação”', family: 'serif', color: '#000000' },
   { type: 'text', x0: 0.1, y0: 0.6, x1: 0.4, y1: 0.66, text: 'De máquina\nnº 0123', family: 'mono', color: '#dc2626', turn: 90 },
+];
+const EXTRA_TEXTS = [
+  { type: 'text', x0: 0.1, y0: 0.2, x1: 0.5, y1: 0.24, text: 'Como a Calibri: ação', family: 'carlito', color: '#6b7280', opacity: 0.5 },
+  { type: 'text', x0: 0.1, y0: 0.26, x1: 0.5, y1: 0.3, text: 'Como a Cambria nº 1ª', family: 'caladea', color: '#1d4ed8', opacity: 0.75 },
+  { type: 'text', x0: 0.1, y0: 0.32, x1: 0.5, y1: 0.36, text: 'José da Silva', family: 'caveat', color: '#000000', opacity: 0.25 },
 ];
 const RUBRIC_EDIT = {
   type: 'rubric', x0: 0.3, y0: 0.7, x1: 0.7, y1: 0.76,
@@ -319,6 +324,29 @@ const numbered = (pages) => pages.map((page, i) => ({
   edits: [...(page.edits ?? []), ...allPagesText({ number: { format: 'page-n-of', spot: 'bottom-right' }, header: { text: 'Contrato nº 12', spot: 'top-center' } },
     { position: i + 1, total: pages.length, size: page.jpeg || !(page.rotation % 180) ? page : { width: page.height, height: page.width } })],
 }));
+
+test('PDF/A com fontes novas (Carlito, Caladea, Caveat) e intensidade abaixo de 100% (#53)', async () => {
+  const pages = [{ ...PAGES[1], edits: EXTRA_TEXTS }];
+  const fonts = await embedFonts(pages);
+  const bytes = buildPdf(pages, { pdfa: true, fonts }); // conferido pelo qpdf
+  const text = latin1(bytes);
+  assert.doesNotMatch(text, /\/Subtype \/Type1/, 'nenhuma fonte sem embutir no texto visível');
+  assert.match(text, /\/ca 0\.5\b/);
+  assert.match(text, /\/ca 0\.75\b/);
+  assert.match(text, /\/ca 0\.25\b/);
+  const doc = await openPdf(bytes);
+  const pageFonts = doc.resolve(doc.resolve(doc.pages[0].attrs.Resources).get('Font'));
+  const refs = [...pageFonts.values()];
+  for (const [baseName, sample] of [
+    ['Carlito-Regular', 'Como a Calibri: ação'],
+    ['Caladea-Regular', 'Como a Cambria nº 1ª'],
+    ['Caveat-Regular', 'José da Silva'],
+  ]) {
+    const ref = refs.find((item) => new RegExp(`^[A-Z]{6}\\+${baseName}$`).test(doc.resolve(item).get('BaseFont').value));
+    assert.ok(ref, `${baseName} presente no PDF/A`);
+    await assertEmbedded(doc, ref, baseName, sample);
+  }
+});
 
 test('veraPDF (perfil PDF/A-2B): fotos, OCR, Word com as fontes embutidas, PDF assinado, carimbo e edições', async (t) => {
   const verapdf = process.env.VERAPDF;
@@ -358,6 +386,8 @@ test('veraPDF (perfil PDF/A-2B): fotos, OCR, Word com as fontes embutidas, PDF a
     'texto-fotos.pdf': await withFonts(numbered([{ ...PAGES[0], edits: TEXTS }, PAGES[1]])),
     'texto-word.pdf': await withFonts(numbered([{ ...WORD, rotation: 90, edits: TEXTS }, PAGES[0]])),
     'texto-carimbo.pdf': await stamped(numbered([{ ...PAGES[0], edits: TEXTS }])),
+    // Fontes novas (Carlito, Caladea, Caveat) com intensidade < 100% (#53).
+    'texto-fontes-novas.pdf': await withFonts([{ ...PAGES[0], edits: EXTRA_TEXTS }, { ...WORD, edits: EXTRA_TEXTS }]),
     // Tarja pegando metade das formas, do desenho, do texto, da rubrica e da marca d'água: os caminhos cortados, as
     // letras tiradas do conteúdo e da fonte embutida.
     'tarja-edicoes.pdf': await withFonts([

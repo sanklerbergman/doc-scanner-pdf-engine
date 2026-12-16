@@ -894,4 +894,13 @@ export default {
   'Desligado · {n} página com tarja sai sem texto': 'Off · {n} redacted page comes out without text',
   'Desligado · {n} páginas com tarja saem sem texto': 'Off · {n} redacted pages come out without text',
   'Página em {n}%. Para mover, use a roda do mouse ou as barras de rolagem.': 'Page at {n}%. To move around, use the mouse wheel or the scroll bars.',
+  // Opções do Editar → Texto (#53)
+  'Como a Calibri': 'Like Calibri',
+  'Como a Cambria': 'Like Cambria',
+  'Manuscrita': 'Handwriting',
+  'Outra cor': 'Other color',
+  'Intensidade': 'Intensity',
+  'Preparando as fontes do texto…': 'Preparing text fonts…',
+  'Não deu para carregar as fontes do texto. Confira a conexão e tente de novo.': 'Could not load the text fonts. Check your connection and try again.',
+  'Não deu para carregar esta letra. Confira a conexão e tente de novo.': 'Could not load this font. Check your connection and try again.',
 };

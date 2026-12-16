@@ -10,21 +10,40 @@
 // travada); só quebra linha onde a pessoa quebrou.
 import { registerEditType, editFrame, boxAround, pdfNumber, paintEdits, stackLayers, redactEdits } from './edits.js';
 import { paintRedactions } from './redact.js';
-import { textWidth, winAnsiCode } from './fonts.js';
+import { textWidth, winAnsiCode, loadDisplayFont } from './fonts.js';
 import { t } from './i18n.js';
 
-/** As três famílias, com o nome que aparece na tela. */
-export const TEXT_FAMILIES = { sans: t('Sem serifa'), serif: t('Com serifa'), mono: t('De máquina') };
-const FONTS = { sans: 'Helvetica', serif: 'Times-Roman', mono: 'Courier' };
-// Fontes do aparelho mais parecidas com as do PDF. A prévia usa as larguras do PDF (maxWidth): a diferença entre elas
-// aparece só no desenho das letras, nunca no lugar delas.
+/** As famílias disponíveis no painel, com o nome que aparece na tela. */
+export const TEXT_FAMILIES = {
+  sans: t('Sem serifa'),
+  serif: t('Com serifa'),
+  mono: t('De máquina'),
+  carlito: t('Como a Calibri'),
+  caladea: t('Como a Cambria'),
+  caveat: t('Manuscrita'),
+};
+const FONTS = {
+  sans: 'Helvetica',
+  serif: 'Times-Roman',
+  mono: 'Courier',
+  carlito: 'Carlito',
+  caladea: 'Caladea',
+  caveat: 'Caveat',
+};
+// Fontes na prévia da tela. As extras (Carlito, Caladea e Caveat) entram via FontFace a partir dos mesmos arquivos de
+// vendor/fonts; a prévia usa as larguras exatas do PDF (maxWidth), então nada sai do lugar.
 const CSS_FAMILIES = {
   Helvetica: 'Helvetica, Arial, "Liberation Sans", sans-serif',
   'Times-Roman': '"Times New Roman", Times, "Liberation Serif", serif',
   Courier: '"Courier New", Courier, "Liberation Mono", monospace',
+  Carlito: '"ScannerDoc Carlito", Calibri, Carlito, sans-serif',
+  Caladea: '"ScannerDoc Caladea", Cambria, Caladea, serif',
+  Caveat: '"ScannerDoc Caveat", Caveat, cursive',
 };
 /** Tamanhos de letra do painel, em pontos. */
-export const TEXT_SIZES = [8, 10, 12, 14, 16, 20, 24, 32, 40, 48];
+export const TEXT_SIZES = [8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 24, 32, 40, 48];
+/** Intensidades (opacidade) da letra no painel: 100%, 75%, 50% e 25%. */
+export const TEXT_OPACITIES = [1, 0.75, 0.5, 0.25];
 export const TEXT_MAX = 2000; // letras por caixa
 
 const LINE = 1.25; // altura da linha, em relação ao tamanho da letra
@@ -40,8 +59,38 @@ const rgb = (hex) => [1, 3, 5].map((i) => pdfNumber(parseInt(hex.slice(i, i + 2)
 const hexString = (text) => `<${[...text].map((char) => winAnsiCode(char).toString(16).padStart(2, '0')).join('')}>`;
 const n = (v) => pdfNumber(v, 2);
 
-/** A fonte padrão do PDF da família (sem serifa, com serifa, de máquina). */
+/** A fonte do PDF da família (sans, serif, mono, carlito, caladea ou caveat). */
 export const textFont = (family) => FONTS[family] ?? FONTS.sans;
+
+/** Opacidade efetiva de uma edição de texto (textos antigos sem intensidade gravada saem em 100%). */
+export function textOpacity(edit) {
+  const value = Number(edit?.opacity);
+  return Number.isFinite(value) && value > 0 && value < 1 ? value : 1;
+}
+
+/** O tamanho da lista mais perto do valor (para caixa redimensionada pelas alças). */
+export const nearestTextSize = (value) => TEXT_SIZES.reduce((best, size) => (Math.abs(size - value) < Math.abs(best - value) ? size : best));
+
+/** A intensidade da lista mais perto do valor. */
+export const nearestTextOpacity = (value) => TEXT_OPACITIES.reduce((best, opacity) => (Math.abs(opacity - value) < Math.abs(best - value) ? opacity : best));
+
+// Última família escolhida na sessão (só na memória): compartilhada entre Editar → Texto e Trocar texto (OCR).
+let rememberedFamily = 'sans';
+export const lastTextFamily = () => rememberedFamily;
+export function rememberTextFamily(family) {
+  if (Object.hasOwn(FONTS, family)) rememberedFamily = family;
+}
+
+/** Carrega a fonte real na tela (FontFace) para uma família, se for uma das extras. */
+export const ensureTextFont = (family) => loadDisplayFont(textFont(family));
+
+/** Carrega na tela as fontes extras usadas nas edições e tarjas de uma página. */
+export function ensurePageTextFonts(edits = [], rects = []) {
+  const families = new Set();
+  for (const edit of edits ?? []) if (edit?.type === 'text' && edit.family) families.add(edit.family);
+  for (const rect of rects ?? []) if (rect?.text?.trim() && rect.family) families.add(rect.family);
+  return Promise.all([...families].map((family) => ensureTextFont(family)));
+}
 
 /**
  * Só o que as fontes do PDF têm: quebra de linha fica, tabulação vira espaço, letra fora da WinAnsi sai e é contada.
@@ -120,6 +169,8 @@ registerEditType('text', {
   paint(ctx, edit, frame) {
     const { font, lines, size } = layout(edit, frame);
     const hidden = new Set((edit.hidden ?? []).map(([line, k]) => `${line}:${k}`));
+    const alpha = textOpacity(edit);
+    if (alpha < 1) ctx.globalAlpha *= alpha;
     ctx.fillStyle = colorOf(edit);
     ctx.font = `${size}px ${CSS_FAMILIES[font]}`;
     ctx.textBaseline = 'alphabetic';
@@ -143,7 +194,9 @@ registerEditType('text', {
       }
     });
     if (!out.length) return '';
-    return [`BT ${res.font(font)} ${n(size)} Tf ${rgb(colorOf(edit))} rg`, ...out, 'ET'].join('\n');
+    const alpha = textOpacity(edit);
+    const gs = alpha < 1 ? `${res.extGState({ Type: 'ExtGState', ca: alpha, CA: alpha })} gs\n` : '';
+    return `${gs}${[`BT ${res.font(font)} ${n(size)} Tf ${rgb(colorOf(edit))} rg`, ...out, 'ET'].join('\n')}`;
   },
   // Só as letras que ficam: as escondidas pelas tarjas (hidden) não entram nem no subconjunto da fonte do PDF/A.
   characters(edit) {
@@ -188,20 +241,24 @@ registerEditType('text', {
 /**
  * Caixa de texto nova, com a letra de tamanho size, centrada em (cx, cy) e dentro da página. Texto largo demais para a
  * página fica com a letra menor, para caber.
- * @param {{text: string, family?: string, size: number, color?: string}} content
+ * @param {{text: string, family?: string, size: number, color?: string, opacity?: number}} content
  * @param {{width: number, height: number}} page a página como aparece, em pontos
  */
-export function textEdit({ text, family = 'sans', size, color = '#000000' }, [cx, cy], page, margin = 12) {
+export function textEdit({ text, family = 'sans', size, color = '#000000', opacity = 1 }, [cx, cy], page, margin = 12) {
   const [w, h] = textBox(text, family, size);
   const fit = Math.min(1, (page.width - 2 * margin) / w, (page.height - 2 * margin) / h);
-  return { type: 'text', ...boxAround(cx, cy, [w * fit, h * fit], page), text, family, color };
+  const alpha = textOpacity({ opacity });
+  return {
+    type: 'text', ...boxAround(cx, cy, [w * fit, h * fit], page), text, family, color,
+    ...(alpha < 1 ? { opacity: alpha } : {}),
+  };
 }
 
 /**
- * A mesma caixa com outro texto, letra, tamanho ou cor: o canto de cima à esquerda e o giro ficam; se não couber,
- * ela anda para dentro da página (e, no limite, a letra diminui).
+ * A mesma caixa com outro texto, letra, tamanho, cor ou intensidade: o canto de cima à esquerda e o giro ficam; se não
+ * couber, ela anda para dentro da página (e, no limite, a letra diminui).
  */
-export function retext(edit, { text, family = 'sans', size, color = '#000000' }, page) {
+export function retext(edit, { text, family = 'sans', size, color = '#000000', opacity = 1 }, page) {
   const [w, h] = textBox(text, family, size);
   const sideways = (edit.turn ?? 0) % 180 !== 0;
   const bw = (sideways ? h : w) / page.width;
@@ -209,7 +266,12 @@ export function retext(edit, { text, family = 'sans', size, color = '#000000' },
   const fit = Math.min(1, 1 / bw, 1 / bh);
   const x0 = Math.max(0, Math.min(edit.x0, 1 - bw * fit));
   const y0 = Math.max(0, Math.min(edit.y0, 1 - bh * fit));
-  return { ...edit, x0, y0, x1: x0 + bw * fit, y1: y0 + bh * fit, text, family, color };
+  const { opacity: _removed, ...rest } = edit;
+  const alpha = textOpacity({ opacity });
+  return {
+    ...rest, x0, y0, x1: x0 + bw * fit, y1: y0 + bh * fit, text, family, color,
+    ...(alpha < 1 ? { opacity: alpha } : {}),
+  };
 }
 
 // ---------- Em todas as páginas ----------
