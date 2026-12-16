@@ -131,6 +131,25 @@ export function fitMark(mark, page = { width: 1, height: 1 }) {
   return x1 > mark.x1 + 1e-9 ? { mark: { ...mark, x1 }, grew: true } : { mark, grew: false };
 }
 
+/** A tarja veio do Trocar texto (#38): tem o tamanho da letra do original (diferente do texto simples por cima da tarja). */
+export const isSwapMark = (mark) => mark?.size > 0;
+
+/**
+ * Grava o texto na tarja: só no Trocar texto (isSwapMark) a família da letra é gravada; no texto simples por cima de
+ * uma tarja comum, a letra fica de fora (sai sempre sem serifa, como antes do #53).
+ */
+export function applyMarkText(mark, text, family) {
+  const clean = String(text ?? '').replace(/\s+$/, '');
+  const out = { ...mark };
+  if (clean.trim()) {
+    out.text = clean;
+    if (isSwapMark(out) && family) out.family = family;
+  } else {
+    delete out.text;
+  }
+  return out;
+}
+
 function matchFamily(name = '') {
   if (/calibri|carlito/i.test(name)) return 'carlito';
   if (/cambria|caladea/i.test(name)) return 'caladea';

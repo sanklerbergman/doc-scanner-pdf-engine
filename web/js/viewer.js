@@ -10,7 +10,7 @@ import {
 } from './edit-text.js';
 import { followKeyboard } from './keyboard-panel.js';
 import { setupPageZoom, MAX as ZOOM_MAX } from './page-zoom.js';
-import { targetAt, replacementMark, fitMark } from './replace-text.js';
+import { targetAt, replacementMark, fitMark, isSwapMark, applyMarkText } from './replace-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 import { wordCount } from './page-text.js';
 import { t, plural } from './i18n.js';
@@ -122,6 +122,7 @@ export function setupViewer({
   const textPanel = $('#redact-text-panel');
   const textInput = $('#redact-text');
   const textFamily = $('#redact-text-family');
+  const textFamilyField = textFamily.closest('.text-options');
   const textNote = $('#redact-text-note');
   const copyButton = $('#viewer-copy');
   const replaceButton = $('#viewer-replace');
@@ -822,8 +823,8 @@ export function setupViewer({
   }
 
   // Escrever por cima: o painel abre com o texto da tarja selecionada.
-  // A tarja do Trocar texto (com o tamanho da letra do original) tem outro título e outra explicação.
-  const isSwap = (mark) => mark?.size > 0;
+  // A tarja do Trocar texto (com o tamanho da letra do original) tem outro título, outra explicação e seletor de letra.
+  const isSwap = isSwapMark;
   const textNoteFor = (mark) => (isSwap(mark)
     ? t('O texto original sai do PDF, e este vai no lugar, com a letra do mesmo tamanho. Se ele for mais comprido, a tarja cresce para a direita.')
     : t('O que está embaixo da tarja é apagado do PDF, e este texto vai no lugar, do maior tamanho que cabe nela. Para a letra ficar menor, deixe a tarja mais baixa.'));
@@ -833,16 +834,21 @@ export function setupViewer({
     textMark = mark;
     toggleAdjust(false);
     textInput.value = mark.text ?? '';
-    const pickedFamily = mark.family ?? lastTextFamily();
-    textFamily.value = Object.hasOwn(TEXT_FAMILIES, pickedFamily) ? pickedFamily : 'sans';
-    textTitle.textContent = isSwap(mark) ? t('Trocar o texto') : t('Texto por cima da tarja');
+    const swap = isSwap(mark);
+    textFamilyField.hidden = !swap;
+    textFamily.hidden = !swap;
+    if (swap) {
+      const pickedFamily = mark.family ?? lastTextFamily();
+      textFamily.value = Object.hasOwn(TEXT_FAMILIES, pickedFamily) ? pickedFamily : 'sans';
+    }
+    textTitle.textContent = swap ? t('Trocar o texto') : t('Texto por cima da tarja');
     textNote.textContent = textNoteFor(mark);
     textPanel.hidden = false;
     stopKeyboard?.();
     stopKeyboard = followKeyboard(textPanel);
     textInput.focus();
     if (fresh) textInput.select(); // troca recém-tocada: o que a pessoa digitar substitui o original
-    if (mark.family) {
+    if (swap && mark.family) {
       ensureTextFont(mark.family).then(() => {
         if (!redact.hidden) drawMarks();
       }).catch(() => {});
@@ -880,26 +886,20 @@ export function setupViewer({
     }
     current = index;
     const mark = marks[index];
+    const swap = isSwap(mark);
     // A troca é uma linha só, como o original: a quebra vira espaço (a segunda linha cairia na linha de baixo).
-    const { text, dropped } = winAnsiText(isSwap(mark) ? value.replace(/\s*\n\s*/g, ' ') : value);
-    const clean = text.replace(/\s+$/, '');
-    const pickedFamily = textFamily.value;
-    if (clean.trim()) {
-      mark.text = clean;
-      mark.family = pickedFamily;
-      rememberTextFamily(pickedFamily);
-    } else {
-      delete mark.text;
-    }
+    const { text, dropped } = winAnsiText(swap ? value.replace(/\s*\n\s*/g, ' ') : value);
+    const updated = applyMarkText(mark, text, swap ? textFamily.value : undefined);
+    if (swap && updated.text && updated.family) rememberTextFamily(updated.family);
     // Troca com texto mais comprido: a tarja cresce para a direita, e a letra fica do tamanho do original.
-    const { mark: fitted, grew } = fitMark(mark, redactPage());
+    const { mark: fitted, grew } = fitMark(updated, redactPage());
     marks[current] = fitted;
-    const swapped = !!fresh && !!mark.text;
+    const swapped = !!fresh && !!fitted.text;
     fresh = null;
     closeTextPanel(false);
     drawMarks(current);
-    if (mark.text) {
-      ensureTextFont(pickedFamily).then(() => {
+    if (swap && fitted.text && fitted.family) {
+      ensureTextFont(fitted.family).then(() => {
         if (!redact.hidden) drawMarks();
       }).catch(() => {});
     }
@@ -908,7 +908,7 @@ export function setupViewer({
     const done = grew
       ? t('Texto trocado. A tarja cresceu para ele caber: confira se ela não cobre nada ao lado.')
       : swapped ? t('Texto trocado. Toque em outro texto, ou use "Aplicar tarjas".')
-        : mark.text ? t('Texto posto na tarja {n}.', { n: current + 1 }) : t('Texto tirado da tarja {n}.', { n: current + 1 });
+        : fitted.text ? t('Texto posto na tarja {n}.', { n: current + 1 }) : t('Texto tirado da tarja {n}.', { n: current + 1 });
     hint.textContent = done + (note ? ` ${note}` : '');
   }
 
@@ -934,6 +934,7 @@ export function setupViewer({
     textNote.textContent = droppedMessage(winAnsiText(textInput.value).dropped) || textNoteFor(textMark);
   });
   textFamily.addEventListener('change', () => {
+    if (!isSwap(textMark)) return;
     const picked = textFamily.value;
     ensureTextFont(picked).catch(() => {
       if (textFamily.value === picked) textNote.textContent = t('Não deu para carregar esta letra. Confira a conexão e tente de novo.');

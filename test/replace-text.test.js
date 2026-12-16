@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { textTargets, targetAt, replacementMark, fitMark, familyOf } from '../web/js/replace-text.js';
-import { replacementEdits, replacementLayout, textBox } from '../web/js/edit-text.js';
+import { textTargets, targetAt, replacementMark, fitMark, familyOf, isSwapMark, applyMarkText } from '../web/js/replace-text.js';
+import { replacementEdits, replacementLayout, textBox, rememberTextFamily, lastTextFamily } from '../web/js/edit-text.js';
 import { redactLayout, textUnderRedactions } from '../web/js/redact.js';
 import { readDocx } from '../web/js/docx.js';
 import { layoutDocument } from '../web/js/layout.js';
@@ -174,4 +174,31 @@ test('texto novo mais comprido: a tarja cresce para a direita até caber na letr
   assert.equal(fitMark({ ...mark, x0: 0.95, x1: 0.97 }, page).mark.x1, 1);
   // Tarja sem o tamanho do original (Substituir texto do #24): não mexe.
   assert.equal(fitMark({ ...mark, size: undefined }, page).grew, false);
+});
+
+test('texto simples por cima da tarja depois de escolher Manuscrita: sai sem serifa, sem family gravada e sem fonte embutida (#53)', () => {
+  rememberTextFamily('caveat');
+  try {
+    const plain = { x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.2, color: 'white' }; // tarja comum (sem size: não é Trocar texto)
+    assert.equal(isSwapMark(plain), false);
+    const written = applyMarkText(plain, 'CONFIDENCIAL', 'caveat');
+    assert.equal(written.text, 'CONFIDENCIAL');
+    assert.equal(written.family, undefined, 'tarja comum não grava family');
+    assert.equal(lastTextFamily(), 'caveat', 'tarja comum não altera a última escolha da sessão');
+
+    const [edit] = replacementEdits([written], { width: 600, height: 800 });
+    assert.equal(edit.family, 'sans');
+
+    const photo = { jpeg: fixture('rgb-40x30.jpg'), ...layoutPage(30, 40, 'a4', 36) };
+    const pdfText = latin1(buildPdf([{ ...photo, redactions: [written] }])); // sem fonts embutidas; qpdf aprova
+    assert.match(pdfText, /\/BaseFont \/Helvetica \/Encoding \/WinAnsiEncoding/);
+    assert.doesNotMatch(pdfText, /FontFile2|Caveat/);
+
+    // No Trocar texto (isSwapMark), a escolha de letra continua sendo gravada.
+    const swap = { x0: 0.1, y0: 0.1, x1: 0.6, y1: 0.14, color: 'white', size: 0.02 };
+    assert.equal(isSwapMark(swap), true);
+    assert.equal(applyMarkText(swap, 'Novo', 'caveat').family, 'caveat');
+  } finally {
+    rememberTextFamily('sans');
+  }
 });
