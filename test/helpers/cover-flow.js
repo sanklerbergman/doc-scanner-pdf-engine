@@ -92,12 +92,14 @@ const TEXTS = [[SECRET, 40, 100, RED], [OPEN, 40, 330, [0, 0, 0]]];
 // Com form, também a linha de preencher, a 200, e um quadradinho de 12 pontos, de 239 a 251.
 export const SMALL = 'Total 1.234,56 a pagar em 12 parcelas iguais'; // letra 11, com letras estreitas ao lado de largas
 const FIELD = 'Nome: ____________________';
-// Com smooth, um trecho de foto sem borda nenhuma, de 200 a 260: a cor só muda aos poucos, 60 níveis em 60 pontos.
+// Com smooth, um trecho de foto sem borda nenhuma, de 200 a 260: a cor só muda aos poucos, 60 níveis em 60 pontos. Com
+// smooth 'wide', um maior: de 40 a 240 e de 180 a 280, 70 níveis em 200 pontos.
 export function scan(form = false, smooth = false) {
   const { canvas, ctx } = blankPage(PAGE, 3);
   ctx.font = '20px Helvetica';
   for (const [text, x, y, color] of TEXTS) { ctx.fillStyle = `rgb(${color.join(' ')})`; ctx.fillText(text, x, y); }
-  for (let i = 0; smooth && i < 60; i++) { ctx.fillStyle = `rgb(${190 + i} ${190 + i} ${190 + i})`; ctx.fillRect(100 + i, 200, 1, 60); }
+  for (let i = 0; smooth === 'wide' && i < 200; i++) { ctx.fillStyle = `rgb(${Array(3).fill(170 + Math.round(i * 0.35)).join(' ')})`; ctx.fillRect(40 + i, 180, 1, 100); }
+  for (let i = 0; smooth === true && i < 60; i++) { ctx.fillStyle = `rgb(${190 + i} ${190 + i} ${190 + i})`; ctx.fillRect(100 + i, 200, 1, 60); }
   if (form) {
     ctx.fillStyle = '#000000';
     ctx.font = '12px Helvetica';
@@ -153,6 +155,14 @@ export const FILES = {
   'pdf suave': () => new File([pdfOf('text', { smooth: true })], 'm.pdf', { type: 'application/pdf' }),
   'scan suave': () => new File([pdfOf('scan', { smooth: true })], 'n.pdf', { type: 'application/pdf' }),
   'photo suave': () => new File([jpegOf(scan(false, true))], 'o.jpg', { type: 'image/jpeg' }),
+  'scan suave grande': () => new File([pdfOf('scan', { smooth: 'wide' })], 's.pdf', { type: 'application/pdf' }),
+  'photo suave grande': () => new File([jpegOf(scan(false, 'wide'))], 't.jpg', { type: 'image/jpeg' }),
+  'word com imagem suave': () => {
+    const picture = makeCanvas(160, 120);
+    const ctx = picture.getContext('2d');
+    for (let x = 0; x < 160; x++) { ctx.fillStyle = `rgb(${Array(3).fill(100 + Math.round(x * 0.6)).join(' ')})`; ctx.fillRect(x, 0, 1, 120); }
+    return new File([makeDocx({ body: `<w:p>${drawing('rIdFoto', 160, 120)}</w:p>${p(OPEN)}${SHEET}`, rels: [['rIdFoto', 'image', 'media/foto.jpg']], extra: { 'word/media/foto.jpg': jpegOf(picture) } })], 'u.docx');
+  },
   // Um quadradinho de 12 pontos: uma tabela de uma célula, com moldura.
   'word com quadradinho': () => new File([makeDocx({ body: `<w:tbl><w:tblPr><w:tblW w:w="240" w:type="dxa"/><w:tblBorders>${['top', 'left', 'bottom', 'right'].map((side) => `<w:${side} w:val="single" w:sz="8" w:color="000000"/>`).join('')}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="240"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="240" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="240" w:type="dxa"/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>${p(OPEN)}${SHEET}` })], 'p.docx'),
   // Cabeçalho e rodapé do próprio Word: outros na primeira página e nas pares.
@@ -207,6 +217,7 @@ export async function contents(bytes, password = null) {
   let green = 0;
   let yellow = 0;
   let images = 0;
+  const pictures = [];
   for (const num of doc.entries.keys()) {
     const value = doc.object(num);
     if (!(value instanceof PdfStream)) { text += ` ${JSON.stringify(value, (_, v) => (v instanceof Map ? [...v] : v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : v)) ?? ''}`; continue; }
@@ -215,7 +226,9 @@ export async function contents(bytes, password = null) {
     text += Buffer.from(data).toString('latin1');
     if (value.dict.get('Subtype')?.value !== 'Image') continue;
     images++;
-    const rgba = filter === 'DCTDecode' ? (await openJpeg(data)).data : null;
+    const picture = filter === 'DCTDecode' ? await openJpeg(data) : null;
+    if (picture) pictures.push(picture);
+    const rgba = picture?.data;
     if (rgba) for (let q = 0; q < rgba.length; q += 4) green += rgba[q] < 90 && rgba[q + 1] > 130 && rgba[q + 2] < 90;
     if (rgba) for (let q = 0; q < rgba.length; q += 4) yellow += isYellow(rgba[q], rgba[q + 1], rgba[q + 2]);
     if (rgba) for (let q = 0; q < rgba.length; q += 4) red += isRed(rgba[q], rgba[q + 1], rgba[q + 2]);
@@ -223,7 +236,7 @@ export async function contents(bytes, password = null) {
   }
   const has = (word) => [word, Buffer.from(word).toString('hex'), Buffer.from(word, 'utf16le').swap16().toString('latin1'), Buffer.from(word, 'utf16le').swap16().toString('hex')]
     .some((form) => text.toLowerCase().includes(form.toLowerCase()));
-  return { has, red, green, yellow, images, jpeg: text.includes('/DCTDecode') };
+  return { has, red, green, yellow, images, pictures, jpeg: text.includes('/DCTDecode') };
 }
 
 // ---------- As edições ----------

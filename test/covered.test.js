@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findCovered, measureSide, lettersOf } from '../web/js/covered.js';
+import { keepWords } from '../web/js/page-cover.js';
 import { inkFromStrokes } from '../web/js/edit-shapes.js';
 import { storeImage, rubricFromStrokes } from '../web/js/edit-media.js';
 import { textEdit } from '../web/js/edit-text.js';
@@ -243,4 +244,14 @@ test('página grande demais para medir a letra pequena: o que a edição pega va
   const page = { width: 2384, height: 3370 }; // A0
   const { canvas } = blankPage(page, measureSide(page) / page.height);
   assert.ok(await findCovered({ base: canvas, page, edits: [placed(page, PLAIN, 100, 100, 200, 200)], make: makeCanvas }));
+});
+
+// ---------- As palavras que ficam no OCR ----------
+test('palavra tapada por uma edição nova sai, mesmo que outra tenha deixado de tapar ali', () => {
+  const words = [{ text: 'RASCUNHO', x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2, last: true }, { text: 'FICA', x0: 0.1, y0: 0.6, x1: 0.3, y1: 0.7, last: true }];
+  const cover = (parts) => ({ patches: new Map(Object.entries(parts)), shareOf: (key, { y0 }) => (y0 < 0.5 ? parts[key] ?? 0 : 0) });
+  const kept = (now, since) => keepWords(words, cover(now), { edits: [], since: since && cover(since) }).map(({ text }) => text);
+  assert.deepEqual(kept({ pagina: 0, 1: 0.8 }, { pagina: 0.9 }), ['FICA']);
+  assert.deepEqual(kept({ pagina: 0.9 }, { pagina: 0.9 }), ['RASCUNHO', 'FICA'], 'o que já estava tapado na leitura não conta de novo');
+  assert.deepEqual(kept({ pagina: 0.9 }, null), ['FICA']);
 });

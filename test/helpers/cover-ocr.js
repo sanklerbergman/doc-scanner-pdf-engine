@@ -36,6 +36,20 @@ export function ocrCases(kind) {
     const text = await copied(page);
     assert.ok(!text.includes(DRAFT) && !text.includes(SECRET) && text.includes(OPEN), text);
   });
+  // O que a página tapa ali só se vê pela cor que muda aos poucos, e o cabeçalho tapa outra coisa, com borda.
+  for (const header of [false, true]) {
+    test(`${kind}, OCR: sobre um trecho de cor suave, o que a própria pessoa escreveu e uma edição de "em todas as páginas" tapou não vai no texto${header ? ', com outra sobre o nome' : ''}`, async () => {
+      const page = await open(`${kind} suave grande`);
+      await deps.saveEdits(page, [opaque(55, 195, 225, 265), green(70, 210)]);
+      const before = await contents(await generate({ '#ocr': true }));
+      assert.ok(before.has(DRAFT) && before.has(SECRET), 'sem a de todas as páginas, o texto fica');
+      allPages(() => [words('Página 1 do contrato', 18, 66, 209), ...(header ? [words('CONTRATO 12345', 20, 38, 80)] : [])]);
+      const file = await contents(await generate({ '#ocr': true }));
+      assert.ok(!file.has(DRAFT) && file.has(SECRET) === !header && file.has(OPEN), 'no PDF');
+      const text = await copied(page);
+      assert.ok(!text.includes(DRAFT) && text.includes(SECRET) === !header && text.includes(OPEN), text);
+    });
+  }
   test(`${kind}, OCR: a numeração na margem não tira o texto escrito por cima do que foi tapado`, async () => {
     const page = await open(kind);
     await deps.saveEdits(page, [opaque(34, 78, 190, 108), green(50, 82)]);

@@ -398,8 +398,8 @@ function hits(d, { w, h, s, blind, text, letters = [], frame = null }) {
  *   página, de 0 a 1 (lettersOf)
  * @param {boolean} [options.uncertain] o desenho pode não mostrar tudo (imagem que o leitor não abre): o que uma edição
  *   opaca ou um texto pega vale como tapado
- * @param {boolean} [options.smooth] foto ou página escaneada: a cor que muda aos poucos (SPAN) também é conteúdo. Nas
- *   outras, por causa de uma sombra, a página perderia o texto selecionável
+ * @param {boolean} [options.smooth] foto, página escaneada ou Word: a cor que muda aos poucos (SPAN) também é conteúdo. Na
+ *   página de PDF com texto, por causa de uma sombra, ela perderia o texto selecionável
  * @param {(width: number, height: number) => HTMLCanvasElement} [options.make]
  * @param {() => Promise<void>} [options.pause] entre um pedaço e outro da conta: a tela continua respondendo
  * @returns {Promise<Cover | null>} null: nada foi tapado
@@ -411,8 +411,8 @@ function hits(d, { w, h, s, blind, text, letters = [], frame = null }) {
  *   (layersOf)
  * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => number} share a parte da página tapada numa
  *   caixa (de 0 a 1 nela), de 0 a 1
- * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => number} shareAll o mesmo, somando a parte
- *   tapada de cada edição que está embaixo: passa de 1 quando há mais de uma coisa tapada ali
+ * @property {(key: number | null, box: {x0: number, y0: number, x1: number, y1: number}) => number} shareOf o mesmo, só
+ *   do que está na chave de patches
  *
  * @typedef {{x: number, y: number, picture: (wipe: boolean, plain?: boolean) => HTMLCanvasElement}} Patch em pixels do desenho medido.
  *   picture: a cor do fundo nos pontos cegos e, com wipe, também no que o texto do Editar tapou (para o OCR)
@@ -469,7 +469,12 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
         await pause();
       }
     }
-    if (!hit && smooth && (key === null || frame)) hit = gradual(read, { region, frame, w, h, s, clear });
+    // Mesmo com outra coisa tapada ali: a medida de uma edição não pode mudar com as que entram ao lado (keepWords).
+    if (smooth && (key === null || frame)) {
+      const more = gradual(read, { region, frame, w, h, s, clear });
+      if (hit && more) more.forEach((v, q) => { if (v) hit[q] = 1; });
+      else hit ??= more;
+    }
     if (!hit && key === null && (uncertain || small)) {
       // A medida pode não ter visto tudo: vale o que está embaixo do que tapa.
       let dark = 0;
@@ -683,8 +688,8 @@ function coverOf(found, { w, h, make }) {
     return count / Math.max(1, (c - a) * (d - b));
   };
   const share = (box) => part(found.get(null), box);
-  const shareAll = (box) => [...found.values()].reduce((sum, patch) => sum + part(patch, box), 0);
-  return { width: w, height: h, patches, share, shareAll };
+  const shareOf = (key, box) => (found.has(key) ? part(found.get(key), box) : 0);
+  return { width: w, height: h, patches, share, shareOf };
 }
 
 /**

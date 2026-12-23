@@ -596,11 +596,12 @@ async function coverBase(page, keep = true) {
     let canvas;
     let letters;
     let uncertain = false;
-    let smooth = false; // só onde não há texto selecionável a perder
+    let smooth = false; // só onde não há texto selecionável a perder; no Word, só sai a letra tapada
     if (isDocument(page)) {
       const { drawDocumentPage } = await loadDocuments();
       canvas = drawDocumentPage(page.layout, { maxSide: measureSide(size), rotation: page.rotation });
       letters = layoutLetters(page.layout, page.rotation, redactions);
+      smooth = true;
     } else {
       const tools = await loadPdfTools();
       const drawn = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, { maxSide: measureSide(size), rotation: page.rotation, number: page.number });

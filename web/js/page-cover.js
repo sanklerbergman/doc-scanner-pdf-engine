@@ -50,7 +50,9 @@ export function keepWords(words, cover, { edits, redactions, box = { x0: 0, y0: 
   const [w, h] = [box.x1 - box.x0, box.y1 - box.y0];
   const share = ({ x0, y0, x1, y1 }) => {
     const at = { x0: box.x0 + x0 * w, y0: box.y0 + y0 * h, x1: box.x0 + x1 * w, y1: box.y0 + y1 * h };
-    return before ? cover.shareAll(at) - (since?.shareAll(at) ?? 0) : cover.share(at);
+    if (!before) return cover.share(at);
+    // Uma por uma: o que uma edição deixou de tapar não desconta do que outra tapou.
+    return [...cover.patches.keys()].reduce((sum, key) => sum + Math.max(0, cover.shareOf(key, at) - (since?.shareOf(key, at) ?? 0)), 0);
   };
   const out = [];
   const close = () => { if (out.length && !out.at(-1).last) out[out.length - 1] = { ...out.at(-1), last: true }; };
@@ -157,9 +159,10 @@ export function textLeft(boxes, cover, built, { edits, redactions }) {
   if (left.length) return left;
   const texts = written(edits, redactions);
   return boxes.filter((box) => {
+    const [upright] = toUnrotated([box], rotation).map(({ quad, ...at }) => at); // as letras andam ao longo da linha antes do giro
     const words = box.str.split(/(\s+)/).flatMap((word) => [...word].map(() => flat(word))); // de cada letra, a palavra dela
-    return lettersOf([box]).some((letter) => cover.share(letter) > LEFT && !texts.some((text) => text.includes(words[letter.at])))
-      && !madeOf(chars, toUnrotated([box], rotation)[0], built);
+    return lettersOf([upright]).some((letter) => cover.share(toRotatedRects([letter], rotation)[0]) > LEFT && !texts.some((text) => text.includes(words[letter.at])))
+      && !madeOf(chars, upright, built);
   });
 }
 

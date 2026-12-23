@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { textWidth } from '../web/js/fonts.js';
 import { allPagesText } from '../web/js/edit-text.js';
-import { app, deps, state, open, generate, contents, until, said, copied, shown, drawn, allPages, words, ink, opaque, box, turned, nextOrder, SMALL, SECRET, OPEN, COVER } from './helpers/cover-flow.js';
+import { app, deps, state, open, generate, contents, until, said, copied, shown, drawn, allPages, words, ink, opaque, box, turned, nextOrder, SMALL, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
 import { coverCases } from './helpers/cover-cases.js';
 
 coverCases('word');
@@ -20,6 +20,24 @@ for (const turn of [0, 90]) {
     const file = await contents(await generate());
     assert.equal(file.red, 0);
     assert.ok(file.green > 100 && file.has(OPEN), 'o resto fica');
+  });
+}
+for (const [turn, more] of [[0], [90], [0, true]]) {
+  test(`Word com imagem em que a cor só muda aos poucos, giro ${turn}${more ? ', e o texto tapado por outra edição' : ''}: a parte tapada sai branca no arquivo, com o aviso`, async () => {
+    const page = await open('word com imagem suave');
+    page.rotation = turn;
+    const at = page.layout.items.find((item) => item.type === 'image');
+    const edit = opaque(at.x + 30, at.y + 20, at.x + 130, at.y + 100);
+    const line = page.layout.items.find((item) => item.text === OPEN);
+    const edits = [edit, ...(more ? [opaque(line.x - 2, line.y - 11, line.x + 90, line.y + 4)] : [])];
+    assert.match(await deps.saveEdits(page, edits.map((each) => (turn ? turned(each) : each))), NOTE.word);
+    const { pictures, has } = await contents(await generate());
+    assert.match(said(), /Conferido/);
+    assert.equal(has(OPEN), !more, 'o texto');
+    const photo = pictures.find((each) => each.width === 160);
+    const level = (x, y) => photo.data[(y * 160 + x) * 4];
+    for (const [x, y] of [[40, 30], [80, 60], [120, 90]]) assert.equal(level(x, y), 255, `${x}, ${y}`);
+    for (const x of [10, 150]) assert.equal(level(x, 60), 100 + Math.round(x * 0.6), 'o que não foi tapado fica');
   });
 }
 test('Word: o texto do Editar tapado por uma imagem, com uma tarja ao lado: some ele, ficam os outros', async () => {
@@ -153,6 +171,24 @@ for (const font of ['Arial', 'Times New Roman']) {
       assert.match(said(), /Conferido/);
     }
     assert.ok(covered > 25, `${covered} letras`);
+  });
+}
+for (const turn of [0, 90, 180, 270]) {
+  test(`Word, giro ${turn}: uma palavra tapada no meio da linha, e ela ficou no arquivo: o PDF não sai`, async () => {
+    const page = await open('word em Arial');
+    page.rotation = turn;
+    const from = SMALL.indexOf('1.234,56');
+    const letters = lettersAt(page, SMALL).slice(from, from + 8);
+    let edit = opaque(letters[0].x0 - 1, letters[0].y0 - 2, letters[7].x1 + 1, letters[0].y1 + 1);
+    for (let i = 0; i < turn; i += 90) edit = turned(edit);
+    await deps.saveEdits(page, [edit]);
+    const file = await contents(await generate());
+    assert.ok(!file.has('1.234,56') && file.has('parcelas iguais'), 'sem o erro, o PDF sai sem ela');
+    state.late = true;
+    app.find('#status').textContent = '';
+    await app.find('#generate').fire('click');
+    await until(() => /não foi gerado|PDF pronto/.test(said()), 'gerar');
+    assert.match(said(), /A conferência achou texto sob o que você tapou na página 1/);
   });
 }
 test('Word: uma letra só tapada, e ela ficou no arquivo: o PDF não sai', async () => {
