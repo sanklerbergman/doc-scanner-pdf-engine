@@ -54,10 +54,16 @@ test('o que a conferência inversa acusa: nome trocado ou módulo que sumiu, só
 
 test('nome novo usado por import * as, de um módulo que a aba já pode ter: há uma reserva no código', () => {
   assert.deepEqual(bareNames(live, now, each(sources, readSpaces)), []);
-  // Os dois que existem hoje são vistos, e sem a reserva seriam acusados.
+  // Os dois que existem hoje são vistos, e sem a reserva seriam acusados numa aba que não tem os nomes (a versão no ar já pode ter).
+  const fresh = { 'pending-notes.js': ['unproven'], 'pdf-usage.js': ['walker', 'annotationForms'], 'pdf-append.js': ['write'] };
+  const modules = { ...live.modules };
+  delete modules['pdf-absent.js'];
+  for (const [name, names] of Object.entries(fresh)) modules[name] = { ...modules[name], exports: modules[name].exports.filter((one) => !names.includes(one)) };
+  const older = { opening: live.opening, modules };
+  assert.deepEqual(bareNames(older, now, each(sources, readSpaces)), []);
   const without = (name, from, to) => {
     assert.ok(sources[name].includes(from), `${name}: ${from}`);
-    return bareNames(live, now, each({ ...sources, [name]: sources[name].replace(from, to) }, readSpaces));
+    return bareNames(older, now, each({ ...sources, [name]: sources[name].replace(from, to) }, readSpaces));
   };
   assert.deepEqual(without('editor.js', ' ?? (() => true)', ''), ['editor.js usa unproven do pending-notes.js sem reserva']);
   assert.deepEqual(without('pdf-absent.js', 'if (!walker || !annotationForms || !write) return null;', ''), [
