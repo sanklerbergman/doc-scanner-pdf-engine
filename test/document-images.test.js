@@ -9,13 +9,13 @@ import { embedFonts } from '../web/js/pdfa-fonts.js';
 import { openCertificate } from '../web/js/sign.js';
 import { protectPdf } from '../web/js/pdf-crypt.js';
 import { layoutPage } from '../web/js/pdf.js';
-import { redactLayout, toUnrotated, paintRedactions } from '../web/js/redact.js';
 import { canvasToBlob, decodeFile, renderPageAsync } from '../web/js/imaging.js';
 import { prepareImage } from '../web/js/edit-image.js';
 import { imageRecord } from '../web/js/edit-media.js';
 import { buildPdf, qpdfCheck, qpdfRun } from './helpers/qpdf.js';
 import { drawing, makeDocx, p, vmlPicture } from './helpers/docx.js';
 import { decodeJpeg, encodeJpeg, exif, expandPdf, iccSegments, join, pdfImages, segment, withSegments } from './helpers/jpeg.js';
+import { redactDocumentPage } from './helpers/redact-page.js';
 import { fakeBrowser, makePng, orient } from './helpers/browser.js';
 
 let browser;
@@ -248,11 +248,6 @@ test('foto virada sai no tamanho original; se o canvas do aparelho não aguentar
 });
 
 // ---------- Tarja ----------
-
-// A função de verdade do app.js, que não dá para importar no Node (ele monta a tela inteira ao carregar).
-const source = /\nasync function redactDocumentPage\(page\) \{\n[^]*?\n\}\n/.exec(readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8'))[0];
-const redactDocumentPage = new Function('redactLayout', 'toUnrotated', 'paintRedactions', 'canvasToBlob', `${source}; return redactDocumentPage;`)(
-  redactLayout, toUnrotated, paintRedactions, canvasToBlob);
 
 test('tarja e troca de texto sobre foto orientada apagam no PDF o quarto coberto na prévia', async () => {
   for (const noneRotates of [true, false]) {

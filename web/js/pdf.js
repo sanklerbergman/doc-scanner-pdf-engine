@@ -500,7 +500,9 @@ function assemble(pages, signature, { pdfa = false, fonts = null } = {}) {
     // Edições por cima da imagem, com as tarjas da imagem de novo (nos pixels elas já estão), cada uma na cor dela e
     // com o texto escrito nela, na ordem de criação: a edição criada depois de uma tarja fica por cima dela.
     if (edited[i]?.ops) content += `\n${edited[i].ops}`;
-    if (ocr) content += `\n${ocrLayer(page.ocr, { box: [x, y, x + w, y + h], width: w, height: h }, ocr)}`; // só ASCII
+    // A folha que virou uma imagem só (page-cover.js) tem as palavras medidas na foto dela (ocrBox).
+    const at = page.ocrBox ?? page.box;
+    if (ocr) content += `\n${ocrLayer(page.ocr, { box: [at.x, at.y, at.x + at.w, at.y + at.h], width: at.w, height: at.h }, ocr)}`; // só ASCII
     const fontEntries = (ocr ? ` ${ocr} ${fontIds.get(OCR_FONT)} 0 R` : '') + extra.fonts;
     const font = fontEntries ? ` /Font <<${fontEntries} >>` : '';
 

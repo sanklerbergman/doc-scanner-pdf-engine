@@ -30,6 +30,7 @@ npm test    # testes
 - O `npm start` não envia os cabeçalhos de segurança. Para ver o site como ele fica no ar: `cd deploy && npm ci --ignore-scripts && npx wrangler telemetry disable && npx wrangler dev` (o `telemetry disable` impede o wrangler de enviar estatísticas de uso ao Cloudflare).
 - Versão: semver. Correção sobe o último número (5.8.0 → 5.8.1), funcionalidade compatível sobe o do meio (5.8.1 → 5.9.0), mudança incompatível sobe o primeiro. Só documentação, testes ou CI não sobe versão. A versão fica em `package.json` e no rodapé do `web/index.html` (o teste confere que batem).
 - Publicar: o push na `main` já faz o deploy; depois vêm a tag `vX.Y.Z` e o `gh release create vX.Y.Z --generate-notes`.
+- Depois de publicar, gere o arquivo da versão nova com `node scripts/gerar-exportados.mjs vX.Y.Z` e faça o commit dele. O teste das abas abertas antes de uma atualização compara os módulos com a versão no ar.
 - Regras de segurança (bibliotecas, política da página, workflow): veja [SECURITY.md](SECURITY.md).
 
 ## Ideias e pendências

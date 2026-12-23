@@ -11,11 +11,10 @@ import { drawDocumentPage, openDocument } from '../web/js/document.js';
 import { croppedOrientation, pictureTurn, turnedBox, vmlTurn } from '../web/js/image-crop.js';
 import { composeOrientation, turnOrientation } from '../web/js/jpeg-clean.js';
 import { embedFonts } from '../web/js/pdfa-fonts.js';
-import { redactLayout, toUnrotated, paintRedactions } from '../web/js/redact.js';
-import { canvasToBlob } from '../web/js/imaging.js';
 import { buildPdf } from './helpers/qpdf.js';
 import { drawing, makeDocx, p, vmlPicture } from './helpers/docx.js';
 import { decodeJpeg, encodeJpeg, exif, expandPdf, pdfImages, withSegments } from './helpers/jpeg.js';
+import { redactDocumentPage } from './helpers/redact-page.js';
 import { fakeBrowser, makePng, orient } from './helpers/browser.js';
 
 let browser;
@@ -458,11 +457,6 @@ test('no cabeçalho e na célula de tabela', async () => {
 });
 
 // ---------- Tarja, Trocar texto e Editar ----------
-
-// A função de verdade do app.js, que não dá para importar no Node.
-const source = /\nasync function redactDocumentPage\(page\) \{\n[^]*?\n\}\n/.exec(readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8'))[0];
-const redactDocumentPage = new Function('redactLayout', 'toUnrotated', 'paintRedactions', 'canvasToBlob', `${source}; return redactDocumentPage;`)(
-  redactLayout, toUnrotated, paintRedactions, canvasToBlob);
 
 // Um retângulo da página em pé, em frações, visto com a página girada no app.
 const turnRect = (rect, times90) => (times90 ? turnRect({ x0: 1 - rect.y1, y0: rect.x0, x1: 1 - rect.y0, y1: rect.x1 }, times90 - 1) : rect);

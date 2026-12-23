@@ -1,12 +1,12 @@
 {
   "name": "doc-scanner-pdf-engine",
-  "version": "5.13.3",
+  "version": "5.13.4",
   "description": "Foto, Word ou PDF: tudo vira PDF, 100% no navegador. Sem upload, sem rastreio.",
   "private": true,
   "type": "module",
   "license": "MIT",
   "scripts": {
     "start": "node scripts/serve.js",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test --test-concurrency=3 \"test/**/*.test.js\""
   }
 }

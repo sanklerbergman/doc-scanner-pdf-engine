@@ -24,6 +24,11 @@ import './edit-types.js';
 import { t, plural } from './i18n.js';
 import { paintStack, ensurePageTextFonts } from './edit-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
+import * as notes from './pending-notes.js';
+
+// A aba aberta antes da 5.13.4 tem o pending-notes.js antigo, sem unproven, e o app dela não tira do arquivo o que uma
+// edição tapa: ali o aviso fica à vista em toda página.
+const unproven = notes.unproven ?? (() => true);
 
 /**
  * @typedef {object} Tool
@@ -162,18 +167,20 @@ function done(type, action) {
  * @param {object} deps
  * @param {HTMLElement} deps.stage área da página na tela cheia (para caber nela)
  * @param {HTMLElement} deps.hint aviso da tela cheia (role=status): o que o leitor de tela ouve
- * @param {(page: object, edits: object[]) => Promise<void>} deps.save grava as edições na página
+ * @param {(page: object, edits: object[]) => Promise<string | void>} deps.save grava as edições na página; devolve o aviso
+ *   do que elas taparam
+ * @param {(page: object, edits: object[]) => Promise<string>} [deps.warn] o aviso, se estas edições tapam conteúdo (#54)
  * @param {(message: string) => Promise<boolean>} deps.confirm confirmação dentro do app (descartar o que não foi aplicado)
- * @param {() => void} deps.leave volta para a página em tela cheia
+ * @param {(note?: string) => void} deps.leave volta para a página em tela cheia, com o aviso
  * @param {ReturnType<import('./page-zoom.js').setupPageZoom>} deps.zoom o zoom da página (page-zoom.js)
  */
-export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
+export function setupEditor({ stage, hint, save, warn = null, confirm, leave, zoom }) {
   const surface = $('#edit');
   const image = $('#edit-image');
   const canvas = $('#edit-canvas');
   const boxes = $('#edit-boxes');
   const toolbar = $('#edit-tools');
-  // O aviso do que o app ainda não garante fica à vista o tempo todo (#54). Este módulo é baixado só no primeiro
+  // Em página de PDF, o aviso do que o app ainda não garante fica à vista o tempo todo (#54). Este módulo é baixado só no primeiro
   // toque em Editar: a aba aberta antes da 5.13.1 não tem o aviso no HTML, e o Editar abre do mesmo jeito.
   const note = $('#edit-note') ?? {};
   const actions = $('#viewer-edit-actions');
@@ -342,7 +349,9 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     redactions = base.redactions ?? [];
     surface.hidden = false;
     toolbar.hidden = false;
-    note.hidden = false; // antes do fit(): a altura dele sai da área da página
+    if (unproven(page)) toolbar.setAttribute('aria-describedby', 'edit-note');
+    else toolbar.removeAttribute('aria-describedby');
+    note.hidden = !unproven(page); // antes do fit(): a altura dele sai da área da página
     actions.hidden = false;
     togglePanel(false);
     zoom.attach({ surface, base: wholePage, resized, cancel: cancelDrag, focus: () => (selected >= 0 ? centerOf(items[selected]) : null) });
@@ -355,10 +364,13 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
       ? t('Toque ou clique numa edição para selecionar, ou escolha uma ferramenta. O que você acrescenta fica fixo no PDF.')
       : t('Escolha uma ferramenta e desenhe na página. O que você acrescenta fica fixo no PDF.'));
     toolButtons.find((button) => button.dataset.tool === tool.id)?.focus();
+    covered = null;
+    watch();
   }
 
   // Esconde o modo Editar, sem gravar nada.
   function close() {
+    clearTimeout(watching);
     drag?.handler?.cancel?.();
     drag = null;
     page = null;
@@ -452,6 +464,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     if (selected >= 0 && tool.pointer !== 'stroke') list.splice(selected + 1, 0, bar);
     boxes.replaceChildren(...list);
     if (selected >= 0) placeBar();
+    if (JSON.stringify(items) !== watched) watch();
     undoButton.disabled = !history.length;
     const target = focus >= 0 ? focus : typeof had === 'number' ? had : -1;
     if (target >= 0) boxes.querySelector(`[data-index="${target}"]`)?.focus({ preventScroll: true });
@@ -492,6 +505,44 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     const x = Math.max(0, Math.min(width - w, ((item.x0 + item.x1) / 2) * width - w / 2));
     bar.style.left = `${x}px`;
     bar.style.top = `${y}px`;
+  }
+
+  // ---------- O que as edições tapam (#54) ----------
+  // Medido um instante depois da última mudança, uma vez por vez. O aviso sai quando algo passa a ficar tapado, e não a
+  // cada mudança: se a página já abriu assim, ele já foi dado ao aplicar.
+  let watching = 0;
+  let measuring = false;
+  let watched = ''; // as edições da última medida
+  let covered = null; // null: a página acabou de abrir
+
+  function watch() {
+    if (!warn) return;
+    clearTimeout(watching);
+    watching = setTimeout(measure, 400);
+  }
+
+  async function measure() {
+    const list = cloneEdits(items);
+    const now = JSON.stringify(list);
+    if (!active() || drag || measuring) {
+      if (active()) watch();
+      return;
+    }
+    if (now === watched && covered !== null) return;
+    const target = page;
+    measuring = true;
+    try {
+      const message = await warn(target, list);
+      if (page !== target) return;
+      if (message && covered === false) say(message);
+      covered = !!message;
+      watched = now;
+    } catch (err) {
+      console.error(err); // ao aplicar, a medida é refeita
+    } finally {
+      measuring = false;
+    }
+    if (active() && JSON.stringify(items) !== now) watch();
   }
 
   // ---------- Mudanças (com Desfazer) ----------
@@ -601,12 +652,13 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     if (!page) return;
     applyButton.disabled = true;
     say(t('Aplicando as edições…'));
+    let message;
     try {
-      await save(page, cloneEdits(items));
+      message = await save(page, cloneEdits(items));
     } finally {
       applyButton.disabled = false;
     }
-    leave();
+    leave(message || '');
   });
 
   // ---------- Teclado ----------

@@ -1,8 +1,10 @@
 // O app inteiro (web/js/app.js) no Node: a tela é de mentira, e o resto é o de verdade, do arquivo aberto ao PDF pronto.
 // Serve para testar a ligação entre os módulos, que só existe no app.js.
 import { registerHooks } from 'node:module';
-import { Canvas, jpegOf, makeCanvas } from './canvas.js';
+import { Canvas, jpegOf, makeCanvas, pixelsOf } from './canvas.js';
 import { startRenderer } from './pdfjs.js';
+import { decodeJpeg } from './jpeg.js';
+import { orient, orientationOf } from './browser.js';
 
 // Um elemento que aceita tudo o que a tela faz com ele. O que o app põe (textContent, value, hidden) fica guardado.
 function makeElement(tag = 'div') {
@@ -73,8 +75,30 @@ export async function startApp({ swap = {} } = {}) {
       return Object.hasOwn(swap, name) && !context.parentURL?.startsWith('data:') ? { url: wrapped(found.url, name), shortCircuit: true } : found;
     },
   });
+  // Abre o "JPEG" dos testes (canvas.js) e o JPEG de verdade (jpeg.js), que o navegador vira pelo EXIF. Também copia um
+  // canvas ou outra imagem aberta, inteira ou só um pedaço.
+  globalThis.createImageBitmap = async (source, ...args) => {
+    const [x = 0, y = 0, width, height] = args.length >= 4 ? args : [];
+    const { imageOrientation = 'from-image' } = args[args.length === 1 ? 0 : 4] ?? {};
+    const whole = source instanceof Blob ? await openJpeg(new Uint8Array(await source.arrayBuffer()), imageOrientation) : source;
+    const canvas = makeCanvas(width ?? whole.width, height ?? whole.height);
+    for (let row = 0; row < canvas.height; row++) {
+      const from = ((y + row) * whole.width + x) * 4;
+      canvas.data.set(whole.data.subarray(from, from + canvas.width * 4), row * canvas.width * 4);
+    }
+    return Object.assign(canvas, { close() {} });
+  };
+  globalThis.ImageData ??= class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
   await import('../../web/js/app.js');
   return { find, files };
+}
+
+/** Os pixels de um JPEG, o dos testes ou um de verdade. */
+export async function openJpeg(bytes, imageOrientation = 'none') {
+  if (bytes[3] === 0xc0 && bytes.length === 21 + ((bytes[7] << 8) | bytes[8]) * ((bytes[9] << 8) | bytes[10]) * 3) return pixelsOf(bytes);
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[3] < 0xe0) throw new Error('Imagem desconhecida');
+  const picture = await decodeJpeg(bytes);
+  return imageOrientation === 'none' ? picture : orient(picture, orientationOf(bytes));
 }
 
 // O módulo de verdade, com as funções trocadas por cima.
