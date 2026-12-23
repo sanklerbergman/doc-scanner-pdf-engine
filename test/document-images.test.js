@@ -449,11 +449,12 @@ test('as 8 orientações com recorte: o pedaço que a caixa indica, ou a imagem 
   for (const noneRotates of [true, false]) {
     for (let orientation = 1; orientation <= 8; orientation++) {
       install({ noneRotates });
-      const photo = photoSeenAs(whole, orientation);
+      const photo = photoSeenAs(whole, orientation, { gps: 'MARCA-RECORTE' });
       const shown = async (w, h, options = srcRect(CROP)) => {
         const { pages, notes } = await open(docxWith({ 'a.jpg': photo }, [['a.jpg', w, h, options]]));
         const [item] = imagesOf(pages);
         assert.equal(notes.length, item ? 0 : 1);
+        assertCleanPdf(buildPdf(pages), item ? 1 : undefined, `orientação ${orientation}`);
         if (item) assertClose(await decodeJpeg(item.jpeg), item.bitmap.pixels(), `orientação ${orientation}: PDF e prévia`);
         return item?.bitmap.pixels();
       };
@@ -499,7 +500,7 @@ test('recorte maior que o canvas do aparelho: sai reduzido; a sobra não aumenta
 
 test('tarja e troca de texto sobre imagem recortada apagam o quarto coberto na prévia', async () => {
   const whole = withMargin(VIEW, SPLIT);
-  for (const [bytes, options] of [[encodeJpeg(whole), srcRect(CROP)], [makePng(whole), srcRect(CROP)], [photoSeenAs(whole, 6), srcRect(CROP)],
+  for (const [bytes, options] of [[encodeJpeg(whole), srcRect(CROP)], [makePng(whole), srcRect(CROP)], [photoSeenAs(whole, 6, { gps: 'MARCA-RECORTE' }), srcRect(CROP)],
     [encodeJpeg(whole), { vml: 'cropleft=".125" croptop=".0625" cropright=".375" cropbottom=".4375"' }]]) {
     for (const [extra, mark] of [[{}, '#'], [{ color: 'white', text: 'NOVO' }, '_']]) {
       install({ noneRotates: false });
@@ -511,7 +512,9 @@ test('tarja e troca de texto sobre imagem recortada apagam o quarto coberto na p
         x1: (item.x + item.w / 2) / layout.width, y1: (item.y + item.h / 2) / layout.height,
       };
       const redacted = await redactDocumentPage({ layout, rotation: 0, redactions: [cover] });
-      const [[shown]] = await pdfImages(buildPdf([{ ...redacted, redactions: undefined }]));
+      const pdf = buildPdf([{ ...redacted, redactions: undefined }]);
+      assertCleanPdf(pdf, 1, 'recortada e tarjada');
+      const [[shown]] = await pdfImages(pdf);
       assert.equal(corners(shown), `${mark}BCD`);
       assert.equal(countCut(shown), 0);
     }
