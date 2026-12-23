@@ -4,12 +4,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { registerHooks } from 'node:module';
-import { lazyRoots, missingNames, readModule } from '../scripts/lib/modulos.mjs';
+import { bareNames, lazyRoots, lostNames, missingNames, readModule, readSpaces } from '../scripts/lib/modulos.mjs';
 import { installDom } from './helpers/dom.js';
 
 const live = JSON.parse(readFileSync(new URL('fixtures/versao-no-ar.json', import.meta.url), 'utf8'));
 const folder = new URL('../web/js/', import.meta.url);
-const now = Object.fromEntries(readdirSync(folder).filter((name) => name.endsWith('.js')).map((name) => [name, readModule(readFileSync(new URL(name, folder), 'utf8'))]));
+const sources = Object.fromEntries(readdirSync(folder).filter((name) => name.endsWith('.js')).map((name) => [name, readFileSync(new URL(name, folder), 'utf8')]));
+const each = (files, read) => Object.fromEntries(Object.entries(files).map(([name, source]) => [name, read(source)]));
+const now = each(sources, readModule);
 
 test(`aba aberta na versão ${live.version}: os módulos carregados sob demanda só pedem nomes que ela tem`, () => {
   for (const name of ['app.js', 'viewer.js', 'pending-notes.js']) assert.ok(live.opening.includes(name), name);
@@ -19,7 +21,7 @@ test(`aba aberta na versão ${live.version}: os módulos carregados sob demanda 
 });
 
 test('o que a conferência acusa: nome que falta na abertura ou num módulo que outro uso já trouxe, e não no que vem junto', () => {
-  const read = (files) => Object.fromEntries(Object.entries(files).map(([name, source]) => [name, readModule(source)]));
+  const read = (files) => each(files, readModule);
   const APP = "import { a } from './base.js';\nconst open = () => import('./tool.js');\nconst sign = () => import('./sign.js');\nimport('./other.js').then(({ run }) => run());";
   const before = { opening: ['app.js', 'base.js'], modules: read({
     'app.js': APP, 'base.js': 'export const a = 1;', 'tool.js': "import { p } from './part.js';\nexport const tool = p;", 'part.js': 'export const p = 1;',
@@ -33,6 +35,52 @@ test('o que a conferência acusa: nome que falta na abertura ou num módulo que 
   assert.deepEqual(after({ 'tool.js': "import { p, q } from './part.js';\nexport const tool = q;" }), [], 'os dois novos: vêm juntos');
   assert.deepEqual(after({ 'sign.js': "import { t } from './shared.js';\nexport const sign = t;" }), ['sign.js pede t ao shared.js'], 'o other.js antigo pode ter trazido o shared.js');
   assert.deepEqual(after({ 'tool.js': "import { n } from './new.js';\nexport const tool = n;", 'new.js': "import { b } from './base.js';\nexport const n = b;" }), ['new.js pede b ao base.js']);
+});
+
+test(`aba aberta na versão ${live.version}: nenhum módulo que ela ainda vai buscar sumiu nem perdeu um nome`, () => {
+  assert.deepEqual(lostNames(live, now), []);
+});
+
+test('o que a conferência inversa acusa: nome trocado ou módulo que sumiu, só nos carregados sob demanda', () => {
+  const changed = (name, change) => lostNames(live, { ...now, [name]: readModule(change(sources[name])) });
+  assert.deepEqual(changed('editor.js', (source) => source.replace('function setupEditor', 'function startEditor')), ['editor.js perdeu setupEditor']);
+  assert.deepEqual(changed('pdf-open.js', (source) => source.replaceAll('pdfPageTextItems', 'pageItems')), ['pdf-open.js perdeu pdfPageTextItems']);
+  const { 'form-panel.js': gone, ...left } = now;
+  assert.ok(gone);
+  assert.deepEqual(lostNames(live, left), ['form-panel.js não existe mais']);
+  assert.deepEqual(changed('editor.js', (source) => `${source}\nexport const novo = 1;`), [], 'nome a mais');
+  assert.deepEqual(changed('viewer.js', (source) => source.replace('function setupViewer', 'function startViewer')), [], 'a aba já carregou o antigo ao abrir');
+});
+
+test('nome novo usado por import * as, de um módulo que a aba já pode ter: há uma reserva no código', () => {
+  assert.deepEqual(bareNames(live, now, each(sources, readSpaces)), []);
+  // Os dois que existem hoje são vistos, e sem a reserva seriam acusados.
+  const without = (name, from, to) => {
+    assert.ok(sources[name].includes(from), `${name}: ${from}`);
+    return bareNames(live, now, each({ ...sources, [name]: sources[name].replace(from, to) }, readSpaces));
+  };
+  assert.deepEqual(without('editor.js', ' ?? (() => true)', ''), ['editor.js usa unproven do pending-notes.js sem reserva']);
+  assert.deepEqual(without('pdf-absent.js', 'if (!walker || !annotationForms || !write) return null;', ''), [
+    'pdf-absent.js usa annotationForms do pdf-usage.js sem reserva', 'pdf-absent.js usa walker do pdf-usage.js sem reserva', 'pdf-absent.js usa write do pdf-append.js sem reserva']);
+  assert.deepEqual(without('pdf-absent.js', '!walker || ', ''), ['pdf-absent.js usa walker do pdf-usage.js sem reserva']);
+});
+
+test('o que conta como reserva, e o que não conta', () => {
+  const APP = "import { a } from './base.js';\nconst open = () => import('./tool.js');";
+  const files = { 'app.js': APP, 'base.js': 'export const a = 1;', 'tool.js': 'export const tool = 1;' };
+  const before = { opening: ['app.js', 'base.js'], modules: each(files, readModule) };
+  const accused = (body, from = './base.js') => {
+    const after = { ...files, 'base.js': 'export const a = 1, b = 2;', 'part.js': 'export const b = 2;', 'tool.js': `import * as base from '${from}';\n${body}\nexport const tool = 1;` };
+    return bareNames(before, each(after, readModule), each(after, readSpaces));
+  };
+  const BARE = ['tool.js usa b do base.js sem reserva'];
+  for (const body of ['const b = base.b ?? 1;', 'const b = base.b\n  ?? 1;', 'const b = base.b || 1;', 'base.b?.();', 'const { b = 1 } = base;', 'const { b: other = 1 } = base;',
+    'const { b } = base;\nfunction run() {\n  if (!b) return null;\n  return b();\n}', 'const b = base.b;\nfunction run() {\n  if (!x || !b) {\n    return;\n  }\n  b();\n}',
+    'function run() {\n  if (!base.b) throw new Error();\n  base.b();\n}', 'base.a();', '// base.b()\nconst x = { base: 1 }, y = x.base;']) assert.deepEqual(accused(body), [], body);
+  for (const body of ['base.b();', 'const b = base.b;\nb();', 'const { b } = base;\nb();', 'const { b: other } = base;\nif (!b) return;', 'const { b } = base;\nif (!b && x) return;\nb();',
+    'const { b } = base;\nif (!b) x();\nb();', 'const b = base.b ?? 1;\nbase.b();']) assert.deepEqual(accused(body), BARE, body);
+  assert.deepEqual(accused('run(base);'), ['tool.js usa * do base.js sem reserva'], 'o objeto inteiro: não dá para saber');
+  assert.deepEqual(accused('base.b();', './part.js'), [], 'módulo novo: vem junto');
 });
 
 test('Editar novo com o pending-notes.js anterior: abre, aplica e deixa o aviso à vista em PDF, foto e Word', async (context) => {
