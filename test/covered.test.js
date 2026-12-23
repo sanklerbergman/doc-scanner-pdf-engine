@@ -42,20 +42,30 @@ const words = (text, size, x, y) => {
 };
 
 // Uma página com texto (e o mais que draw puser), medida com as edições na ordem dada.
-async function covered(edits, { text = [], draw = () => {}, letters, redactions, uncertain } = {}) {
+async function covered(edits, { text = [], draw = () => {}, letters, redactions, uncertain, smooth = photo } = {}) {
   const { canvas, ctx } = blankPage(PAGE, S);
   for (const [str, size, x, y] of text) {
     ctx.font = `${size}px Helvetica`;
     ctx.fillText(str, x, y);
   }
   draw(ctx);
-  return findCovered({ base: canvas, page: PAGE, edits: edits.map((edit, i) => ({ ...edit, order: edit.order ?? i + 1 })), letters, redactions, uncertain, make: makeCanvas });
+  return findCovered({ base: canvas, page: PAGE, edits: edits.map((edit, i) => ({ ...edit, order: edit.order ?? i + 1 })), letters, redactions, uncertain, smooth, make: makeCanvas });
 }
 
 // Compara só se há resposta: ela tem o desenho da página, e o diff de um assert.equal com ela enche a memória.
 const clean = (cover, name = 'nada devia contar como tapado') => assert.ok(cover === null, name);
 const yes = (name, run) => test(`tapado: ${name}`, async () => assert.ok(await run()));
-const no = (name, run) => test(`nada tapado: ${name}`, async () => clean(await run()));
+// O que não tapa nada não tapa também na foto e na página escaneada, onde a cor que muda aos poucos conta.
+let photo = false;
+const no = (name, run) => test(`nada tapado: ${name}`, async () => {
+  clean(await run());
+  photo = true;
+  try {
+    clean(await run(), 'em foto ou página escaneada');
+  } finally {
+    photo = false;
+  }
+});
 
 for (const size of [6, 8, 10, 12, 16, 24, 40]) {
   const wide = textWidth('CPF 123', 'Helvetica', size);
@@ -116,6 +126,35 @@ const scene = (ctx) => {
 };
 yes('imagem opaca sobre parte de uma foto', () => covered([image(PLAIN, 100, 70, 130, 95)], { draw: scene }));
 yes('foto desfocada: só degradê', () => covered([image(PLAIN, 90, 60, 140, 110)], { draw: (ctx) => { for (let x = 0; x < 160; x++) { const v = Math.round(128 + 100 * Math.sin(x / 9)); ctx.fillStyle = `rgb(${v} ${v} ${v})`; ctx.fillRect(60 + x, 40, 1, 100); } } }));
+// Cor que só muda aos poucos: v dá o cinza de cada ponto; noise, o ruído do sensor.
+const shade = (v, { noise = 0 } = {}) => (ctx) => {
+  let seed = 1;
+  const { canvas } = ctx;
+  for (let y = 0, q = 0; y < canvas.height; y++) {
+    for (let x = 0; x < canvas.width; x++, q += 4) {
+      seed = (seed * 16807) % 2147483647;
+      const value = v(x / S, y / S) + (noise ? ((seed % 1000) / 500 - 1) * noise : 0);
+      for (let c = 0; c < 3; c++) canvas.data[q + c] = value;
+      canvas.data[q + 3] = 255;
+    }
+  }
+};
+const slope = (x) => 40 + x * 1.2; // 60 níveis em 50 pontos
+const shadow = (x, y) => 250 - 0.5 * Math.max(0, y - 80); // a sombra do scanner no pé da folha: 60 níveis em 120 pontos
+for (const noise of [0, 6]) {
+  yes(`em foto, trecho sem borda nenhuma sob uma imagem opaca de 50 × 40, ruído ${noise}`, () => covered([image(PLAIN, 100, 70, 150, 110)], { smooth: true, draw: shade(slope, { noise }) }));
+  yes(`em foto, o mesmo de cima para baixo, com desenho grosso, ruído ${noise}`, () => covered([ink([Array.from({ length: 24 }, (_, i) => [i % 2 ? 170 : 100, 50 + i * 2.5])], 4)], { smooth: true, draw: shade((x, y) => 120 + y, { noise }) }));
+  no(`numeração, rubrica, ✓ e riscado em margem com sombra, ruído ${noise}`, () => covered([
+    words('Página 1 de 7', 10, 220, 176), words('Contrato', 14, 24, 150), { type: 'check', ...box(100, 150, 112, 162), color: '#1d4ed8', width: 2 }, line('strike', 130, 120, 200, 190),
+    { type: 'rubric', ...box(20, 160, 76, 185), rubric: rubricFromStrokes([[[0.1, 0.5], [0.3, 0.1], [0.5, 0.9], [0.9, 0.4]]], { color: '#1d4ed8', width: 2 }, { width: 200, height: 90 }, 1) },
+  ], { draw: shade(shadow, { noise }) }));
+  no(`imagem opaca em papel com ruído ${noise} e quase sem sombra`, () => covered([image(SEAL, 200, 20, 240, 60)], { draw: shade((x) => 250 - x / 20, { noise }) }));
+}
+test('página com texto selecionável: a cor que muda aos poucos não conta', async () => clean(await covered([image(PLAIN, 100, 70, 150, 110)], { draw: shade(slope) })));
+yes('em foto, imagem do Editar com cor que muda aos poucos, e outra opaca por cima', () => {
+  stored('suave', (ctx) => shade((x) => 100 + x * 4)(ctx), 120, 120);
+  return covered([image('suave', 100, 60, 180, 140), image(PLAIN, 104, 70, 170, 120)], { smooth: true });
+});
 no('traço fino sobre a foto', () => covered([ink([[[70, 60], [180, 120]]], 2)], { draw: scene }));
 yes('imagem opaca sobre um código de barras', () => covered([image(PLAIN, 90, 60, 150, 120)], { draw: (ctx) => { for (let i = 0, x = 80; i < 40; i++) { ctx.fillRect(x, 60, 1 + (i % 3) * 0.6, 50); x += 2.4 + (i * 7 % 3) * 0.8; } } }));
 yes('letra clara em fundo escuro', () => covered([image(PLAIN, 36, 84, 100, 106)], { draw: (ctx) => { ctx.fillStyle = '#1e293b'; ctx.fillRect(20, 60, 200, 80); ctx.fillStyle = '#ffffff'; ctx.font = '12px Helvetica'; ctx.fillText('CPF 123', 40, 100); } }));

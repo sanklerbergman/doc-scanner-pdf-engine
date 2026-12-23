@@ -7,6 +7,6 @@
   "license": "MIT",
   "scripts": {
     "start": "node scripts/serve.js",
-    "test": "node --test \"test/**/*.test.js\""
+    "test": "node --test --test-concurrency=3 \"test/**/*.test.js\""
   }
 }

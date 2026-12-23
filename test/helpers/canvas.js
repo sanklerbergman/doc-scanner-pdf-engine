@@ -203,7 +203,22 @@ class Context {
   }
 
   fillRect(x, y, w, h) {
+    if (this.solidRect(x, y, w, h)) return;
     this.polygons([[[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map((p) => apply(this.m, p))], this.fillStyle);
+  }
+  // Retângulo opaco em pontos inteiros (o fundo de toda página): linha por linha, sem passar pelos polígonos.
+  solidRect(x, y, w, h) {
+    const [a, b] = [apply(this.m, [x, y]), apply(this.m, [x + w, y + h])];
+    if (this.m[1] || this.m[2] || this.globalAlpha !== 1 || this.globalCompositeOperation !== 'source-over' || ![...a, ...b].every(Number.isInteger)) return false;
+    const { width, height, data } = this.canvas;
+    const [left, right] = [Math.max(0, Math.min(a[0], b[0])), Math.min(width, Math.max(a[0], b[0]))];
+    const [top, bottom] = [Math.max(0, Math.min(a[1], b[1])), Math.min(height, Math.max(a[1], b[1]))];
+    if (right <= left || bottom <= top) return true;
+    const color = [...colorOf(this.fillStyle), 255];
+    const start = (top * width + left) * 4;
+    for (let p = start; p < start + (right - left) * 4; p += 4) data.set(color, p);
+    for (let row = top + 1; row < bottom; row++) data.copyWithin((row * width + left) * 4, start, start + (right - left) * 4);
+    return true;
   }
   clearRect() { this.canvas.data.fill(0); }
 
@@ -244,7 +259,7 @@ class Context {
     let live = [];
     const cover = new Float64Array(width);
     for (let y = Math.max(0, Math.floor(top)); y < Math.min(height, Math.ceil(bottom)); y++) {
-      cover.fill(0);
+      let [first, last] = [width, 0]; // os pontos desta linha em que há algo
       while (next < edges.length && edges[next][1] < y + 1) live.push(edges[next++]);
       live = live.filter((e) => e[3] > y);
       for (let k = 0; k < SUB; k++) {
@@ -256,32 +271,47 @@ class Context {
           if (!turn) continue;
           const a = Math.max(0, cross[i][0]);
           const b = Math.min(width, cross[i + 1][0]);
+          first = Math.min(first, Math.floor(a));
+          last = Math.max(last, Math.ceil(b));
           for (let x = Math.floor(a); x < b; x++) cover[x] += Math.max(0, Math.min(b, x + 1) - Math.max(a, x)) / SUB;
         }
       }
-      for (let x = 0; x < width; x++) if (cover[x] > 0.002) this.blend((y * width + x) * 4, color, Math.min(1, cover[x]) * this.globalAlpha);
+      for (let x = first; x < last; x++) {
+        if (cover[x] > 0.002) this.blend((y * width + x) * 4, color[0], color[1], color[2], Math.min(1, cover[x]) * this.globalAlpha);
+        cover[x] = 0;
+      }
     }
   }
 
-  blend(p, [r, g, b], alpha) {
+  // Chamada para cada ponto de cada desenho: sem listas nem funções de dentro, que deixavam a suíte lenta.
+  blend(p, r, g, b, alpha) {
     const { data } = this.canvas;
+    const mode = this.globalCompositeOperation;
+    if (alpha === 1 && mode === 'source-over') {
+      data[p] = Math.round(r); data[p + 1] = Math.round(g); data[p + 2] = Math.round(b); data[p + 3] = 255;
+      return;
+    }
     const under = data[p + 3] / 255;
-    if (this.globalCompositeOperation === 'destination-out') {
+    if (mode === 'destination-out') {
       data[p + 3] = Math.round(255 * under * (1 - alpha));
       return;
     }
-    if (this.globalCompositeOperation === 'source-in') { // só onde já tem desenho: a cor da máscara do PDF.js
-      [r, g, b].forEach((v, c) => { data[p + c] = v; });
+    if (mode === 'source-in') { // só onde já tem desenho: a cor da máscara do PDF.js
+      data[p] = r; data[p + 1] = g; data[p + 2] = b;
       data[p + 3] = Math.round(255 * under * alpha);
       return;
     }
     const out = alpha + under * (1 - alpha);
     if (!out) return;
-    [r, g, b].forEach((v, c) => {
-      const old = data[p + c];
-      const mixed = this.globalCompositeOperation === 'multiply' ? (1 - under) * v + under * ((v * old) / 255) : v;
-      data[p + c] = Math.round((alpha * mixed + under * (1 - alpha) * old) / out);
-    });
+    const rest = under * (1 - alpha);
+    if (mode === 'multiply') {
+      r = (1 - under) * r + under * ((r * data[p]) / 255);
+      g = (1 - under) * g + under * ((g * data[p + 1]) / 255);
+      b = (1 - under) * b + under * ((b * data[p + 2]) / 255);
+    }
+    data[p] = Math.round((alpha * r + rest * data[p]) / out);
+    data[p + 1] = Math.round((alpha * g + rest * data[p + 1]) / out);
+    data[p + 2] = Math.round((alpha * b + rest * data[p + 2]) / out);
     data[p + 3] = Math.round(255 * out);
   }
 
@@ -295,21 +325,28 @@ class Context {
     const [top, bottom] = [Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[1]))];
     // Reduzindo, a média de vários pontos da origem.
     const n = this.imageSmoothingEnabled ? Math.min(8, Math.max(1, Math.round(1 / Math.sqrt(Math.abs(det))))) : 1;
+    const from = source.data;
+    const across = source.width;
+    const [m0, m1, m2, m3, m4, m5] = m;
+    const [endX, endY] = [sx + sw, sy + sh];
+    const parts = n * n;
     for (let py = Math.max(0, Math.floor(top)); py < Math.min(height, Math.ceil(bottom)); py++) {
       for (let px = Math.max(0, Math.floor(left)); px < Math.min(width, Math.ceil(right)); px++) {
-        const sum = [0, 0, 0, 0];
-        for (let i = 0; i < n * n; i++) {
-          const dx = px + ((i % n) + 0.5) / n - m[4];
-          const dy = py + (Math.floor(i / n) + 0.5) / n - m[5];
-          const u = Math.floor(sx + (m[3] * dx - m[2] * dy) / det);
-          const v = Math.floor(sy + (m[0] * dy - m[1] * dx) / det);
-          if (u < sx || v < sy || u >= sx + sw || v >= sy + sh) continue;
-          const q = (v * source.width + u) * 4;
-          const a = source.data[q + 3];
-          for (let c = 0; c < 3; c++) sum[c] += source.data[q + c] * a;
-          sum[3] += a;
+        let r = 0; let g = 0; let b = 0; let sum = 0;
+        for (let j = 0; j < n; j++) {
+          const dy = py + (j + 0.5) / n - m5;
+          for (let i = 0; i < n; i++) {
+            const dx = px + (i + 0.5) / n - m4;
+            const u = Math.floor(sx + (m3 * dx - m2 * dy) / det);
+            const v = Math.floor(sy + (m0 * dy - m1 * dx) / det);
+            if (u < sx || v < sy || u >= endX || v >= endY) continue;
+            const q = (v * across + u) * 4;
+            const a = from[q + 3];
+            r += from[q] * a; g += from[q + 1] * a; b += from[q + 2] * a;
+            sum += a;
+          }
         }
-        if (sum[3]) this.blend((py * width + px) * 4, sum.slice(0, 3).map((v) => v / sum[3]), (sum[3] / (n * n * 255)) * this.globalAlpha);
+        if (sum) this.blend((py * width + px) * 4, r / sum, g / sum, b / sum, (sum / (parts * 255)) * this.globalAlpha);
       }
     }
   }

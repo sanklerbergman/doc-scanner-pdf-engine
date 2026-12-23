@@ -116,6 +116,23 @@ const LETTER_BOTTOM = 0.22; // abaixo da linha de base (letras como "g" e "p")
 const MIN_COVER = 0.2;
 const MIN_WIDTH = 0.01; // em pontos: só encostar de lado não conta
 
+/**
+ * Cada letra de uma página do Word (layout.js) no lugar exato dela, de 0 a 1 na página antes do giro, sem os espaços.
+ * @returns {Array<{char: string, x0: number, y0: number, x1: number, y1: number}>}
+ */
+export function layoutChars({ width, height, items }) {
+  return items.filter((item) => item.type === 'text').flatMap((item) => {
+    const baseline = item.y - (item.rise ?? 0);
+    const [y0, y1] = [(baseline - item.size * LETTER_TOP) / height, (baseline + item.size * LETTER_BOTTOM) / height];
+    let x = item.x;
+    return [...item.text].flatMap((char) => {
+      const from = x;
+      x += textWidth(char, item.font, item.size) + (char === ' ' ? item.wordSpacing ?? 0 : 0);
+      return char.trim() ? [{ char, x0: from / width, y0, x1: x / width, y1 }] : [];
+    });
+  });
+}
+
 function redactText(item, boxes, gone) {
   const baseline = item.y - (item.rise ?? 0);
   const top = baseline - item.size * LETTER_TOP;

@@ -560,9 +560,14 @@ function paintOver(canvas, page, { redact = true, edits = true } = {}) {
 
 // ---------- O que as edições taparam (#54) ----------
 // A medida é a mesma para a miniatura, a tela cheia, o OCR, a cópia do texto e o PDF (page-cover.js). A das edições da
-// própria página fica em page.cover, refeita com a miniatura; a que junta as de "em todas as páginas", só ao gerar.
+// própria página fica em page.cover, refeita com a miniatura; a que junta as de "em todas as páginas",
+// ao gerar, ao copiar o texto e, em segundo plano, para o resumo do OCR (measureAllPages).
 
 const coverOf = (page) => page.cover?.value ?? null;
+// A medida falhou: não se sabe se algo foi tapado, e isso nunca vale como "nada foi". O aviso e o resumo contam como
+// tapado; gerar e copiar medem de novo e, sem conseguir, param (coverError).
+const coverFailed = (page) => !!page.cover?.failed;
+const coverError = (page) => t('Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.', { n: state.pages.indexOf(page) + 1 });
 
 // O que muda a página embaixo das edições.
 const coverBaseKey = (page) => JSON.stringify([page.id, page.rotation, page.redactions ?? [], isPhoto(page)
@@ -573,11 +578,11 @@ let lastBase = null; // {key, base}: a página medida por último, para as mudan
 function photoBase(page, picture) {
   const sheet = photoSheet({ width: picture.width, height: picture.height });
   const canvas = photoOnSheet(picture, page, measureSide(sheet), { edits: false, redact: false });
-  return { canvas, page: { width: sheet.width, height: sheet.height }, redactions: sheetRects(page.redactions, sheet) };
+  return { canvas, page: { width: sheet.width, height: sheet.height }, redactions: sheetRects(page.redactions, sheet), smooth: true };
 }
 
-// A página como aparece, sem as edições e com as tarjas, para medir.
-async function coverBase(page) {
+// A página como aparece, sem as edições e com as tarjas, para medir. keep: guardada para as próximas mudanças.
+async function coverBase(page, keep = true) {
   const key = coverBaseKey(page);
   if (lastBase?.key === key) return lastBase.base;
   let base;
@@ -591,6 +596,7 @@ async function coverBase(page) {
     let canvas;
     let letters;
     let uncertain = false;
+    let smooth = false; // só onde não há texto selecionável a perder
     if (isDocument(page)) {
       const { drawDocumentPage } = await loadDocuments();
       canvas = drawDocumentPage(page.layout, { maxSide: measureSide(size), rotation: page.rotation });
@@ -602,20 +608,26 @@ async function coverBase(page) {
       canvas = drawn.canvas;
       letters = shownLetters(text?.items ?? [], page.rotation, redactions);
       uncertain = !drawn.real || !!drawn.missing || !text; // sem ver tudo, o que uma edição pega vale como tapado
+      smooth = !text?.items.length;
     }
     paintRedactions(canvas.getContext('2d'), redactions, canvas.width, canvas.height);
-    base = { canvas, page: size, redactions, letters, uncertain };
+    base = { canvas, page: size, redactions, letters, uncertain, smooth };
   }
-  lastBase = { key, base };
+  if (keep) lastBase = { key, base };
   return base;
 }
 
 // O que estas edições tapam na página, ou null.
-async function measureCover(page, edits) {
+async function measureCover(page, edits, { keep = true, pause = nextFrame } = {}) {
   if (!canCover(edits)) return null;
-  const { canvas, ...base } = await coverBase(page);
-  await ensurePageTextFonts(edits, base.redactions).catch(() => {});
-  return findCovered({ ...base, base: canvas, edits, pause: nextFrame });
+  const own = !keep && lastBase?.key !== coverBaseKey(page); // desenhada só para esta medida
+  const { canvas, ...base } = await coverBase(page, keep);
+  try {
+    await ensurePageTextFonts(edits, base.redactions).catch(() => {});
+    return await findCovered({ ...base, base: canvas, edits, pause });
+  } finally {
+    if (own) canvas.width = canvas.height = 0;
+  }
 }
 
 const newCanvas = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
@@ -633,7 +645,7 @@ async function updateCover(page) {
     if (keyOf() === key) page.cover = { key, value };
   } catch (err) {
     console.error(err);
-    if (keyOf() === key) page.cover = { key, value: null, failed: true }; // gerar mede de novo e, sem conseguir, não entrega
+    if (keyOf() === key) page.cover = { key, value: null, failed: true }; // coverFailed
   }
 }
 
@@ -654,13 +666,14 @@ function paintForOcr(canvas, page) {
   });
 }
 
-// Palavras do OCR de uma página sem as que estão sobre algo tapado. shape: a imagem lida (foto).
-function wordsLeft(page, words, shape, { cover = coverOf(page), edits = page.edits, before = false } = {}) {
+// Palavras do OCR de uma página sem as que estão sobre algo tapado. shape: a imagem lida (foto). since: o que já estava
+// tapado na leitura, quando o OCR não viu todas as edições (keepWords).
+function wordsLeft(page, words, shape, { cover = coverOf(page), edits = page.edits, since } = {}) {
   if (!cover) return words;
-  if (!isPhoto(page)) return keepWords(words, cover, { edits, redactions: page.redactions, before });
+  if (!isPhoto(page)) return keepWords(words, cover, { edits, redactions: page.redactions, since });
   const { width, height, image } = photoSheet(shape);
   return keepWords(words, cover, {
-    edits, redactions: page.redactions, before,
+    edits, redactions: page.redactions, since,
     box: { x0: image.x / width, y0: image.y / height, x1: (image.x + image.w) / width, y1: (image.y + image.h) / height },
   });
 }
@@ -670,7 +683,7 @@ const shownLayout = (page, cover = coverOf(page)) => {
   const rects = page.redactions?.length ? toUnrotated(page.redactions, page.rotation) : [];
   return cover ? coveredLayout(page.layout, rects, page.rotation, cover) : redactLayout(page.layout, rects);
 };
-const shownText = (page) => documentText(coverOf(page) ? { ...page.layout, items: shownLayout(page).items } : page.layout,
+const shownText = (page, cover = coverOf(page)) => documentText(cover ? { ...page.layout, items: shownLayout(page, cover).items } : page.layout,
   page.redactions?.length ? toUnrotated(page.redactions, page.rotation) : []);
 
 // Alguma tarja da página tem texto escrito por cima (#24).
@@ -1256,14 +1269,14 @@ const viewer = setupViewer({
     renderPages();
     const index = state.pages.indexOf(page) + 1;
     // Algo ficou tapado: o aviso vai na lista e na tela cheia. Página de PDF sem o OCR: o mesmo aviso da tarja.
-    const covered = !coverOf(page) ? '' : pdfAsImage(page) && !els.ocr.checked ? noTextNote() : coverNote(page);
+    const covered = !coverOf(page) && !coverFailed(page) ? '' : pdfAsImage(page) && !els.ocr.checked ? noTextNote() : coverNote(page);
     announce(`${list.length
       ? plural(list.length, 'Página {page}: {n} edição, fixa na página do PDF.', 'Página {page}: {n} edições, fixas na página do PDF.', { page: index })
       : t('Página {page}: sem edições.', { page: index })}${covered ? ` ${covered}` : ''}`);
     return covered;
   },
-  // Durante a edição, antes de aplicar: o aviso, se estas edições tapam conteúdo.
-  coverNote: async (page, list) => (await measureCover(page, list) ? coverNote(page) : ''),
+  // Durante a edição, antes de aplicar: o aviso, se estas edições tapam conteúdo ou se não deu para medir.
+  coverNote: async (page, list) => (await measureCover(page, list).catch((err) => { console.error(err); return true; }) ? coverNote(page) : ''),
   // Preencher (form-panel.js): página de PDF com campos que dá para preencher (o XFA puro não dá).
   canFill: (page) => page.kind === 'pdf' && !!page.doc.form?.fillable && page.doc.form.pageFields(page.index).length > 0,
   // A página como vai sair (com os valores já aplicados, as edições e as tarjas), o formulário e onde ela está.
@@ -1535,6 +1548,7 @@ async function suggestFileName() {
 // Texto da página que o app já tem: Word, pelo layout (sem o que está sob as tarjas); OCR já feito e em dia; PDF com
 // texto e sem tarja, pelo PDF.js. Foto sem OCR: nenhum.
 async function textForName(page) {
+  if (coverFailed(page)) return '';
   if (isDocument(page)) return shownText(page);
   if (page.ocr?.key === ocrKey(page) && !page.ocr.hasText && page.ocr.words?.length) return plainText(page.ocr.words);
   if (page.kind !== 'pdf' || pdfAsImage(page)) return '';
@@ -1702,7 +1716,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   const editsIn = (g, p) => [...(list[groups[g][p]].edits ?? []), ...extras[g][p]];
   try {
     if (!append) for (const page of list) await updateCover(page);
-    extras = fileExtras(groups, (context) => allPages.produce({ ...context, page: list[context.index], size: visibleSize(list[context.index]) }));
+    extras = allPagesEdits(groups, list);
     covers = append ? groups.map((group) => group.map(() => null)) : await coversIn(groups, list, extras, editsIn);
     drawnIn = await pagesDrawnIn(groups, list, covers);
   } catch (err) {
@@ -1896,7 +1910,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         // A leitura já é sem o que as edições da página taparam; o que as de "em todas as páginas" tapam sai aqui.
         for (const [cover, edits] of page.ocr?.words.length ? versions[i] : []) {
           const target = fused.get(cover);
-          if (target.jpeg) target.ocr = cover === coverOf(page) ? page.ocr.words : wordsLeft(page, page.ocr.words, page.ocr.size, { cover, edits, before: true });
+          if (target.jpeg) target.ocr = cover === coverOf(page) ? page.ocr.words : wordsLeft(page, page.ocr.words, page.ocr.size, { cover, edits, since: coverOf(page) });
         }
       });
     }
@@ -2180,8 +2194,8 @@ const fontError = (pdfa = true) => Object.assign(new Error(pdfa
 // desenhada pelo PDF.js na resolução do OCR e lida como aparece no app (com o /Rotate dela e o giro escolhido).
 // Página tarjada vira imagem: é lida sempre, com as tarjas pintadas, e o que o OCR achar sob uma tarja sai.
 // @returns {Promise<{words: object[], hasText: boolean}>} words: medidas na página como aparece no app
-async function recognizePdfPage(engine, page) {
-  const scan = await readPdfPage(engine, page);
+async function recognizePdfPage(engine, page, always = false) {
+  const scan = await readPdfPage(engine, page, always);
   if (scan.missing) throw drawError(page);
   return { words: scan.words ? await scan.words : [], hasText: scan.hasText };
 }
@@ -2299,7 +2313,8 @@ async function redactDocumentPage(page, { cover = null, edits = [] } = {}) {
   if (!cover) return built;
   const flat = await flattenEdits(cover, { page: visibleSize(page), edits, redactions: page.redactions, make: newCanvas });
   if (flat) await import('./edit-image.js'); // as tarjas feitas depois cortam a imagem (cutImages)
-  const said = items.map((item) => (item.type === 'redaction' && flat?.texts.has(item.order) ? { ...item, text: '' } : item));
+  let n = 0; // as caixas das tarjas vêm na ordem de page.redactions (redactLayout)
+  const said = items.map((item) => (item.type === 'redaction' && flat?.texts.has(page.redactions[n++]) ? { ...item, text: '' } : item));
   return { ...built, items: said, edits: flat ? flat.edits : edits, covered: true };
 }
 
@@ -2377,6 +2392,65 @@ function hiddenPages(doc, group, list, covers) {
   return [...doc.pages.keys()].filter((index) => !shown.has(index));
 }
 
+// As edições de "em todas as páginas", por arquivo e posição (fileExtras).
+const allPagesEdits = (groups, list) => fileExtras(groups, (context) => allPages.produce({ ...context, page: list[context.index], size: visibleSize(list[context.index]) }));
+
+// As mesmas, por página: uma lista para cada jeito como ela sai nos arquivos (o número muda com a posição). Com os
+// intervalos por acertar, como num arquivo só.
+function allPagesByPage() {
+  let groups;
+  try {
+    groups = outputGroups(state.pages.length);
+  } catch {
+    groups = [state.pages.map((_, i) => i)];
+  }
+  const out = new Map(state.pages.map((page) => [page, new Map()]));
+  if (!allPages.active()) return out;
+  allPagesEdits(groups, state.pages).forEach((file, g) => file.forEach((edits, p) => {
+    if (canCover(edits)) out.get(state.pages[groups[g][p]]).set(JSON.stringify(edits), edits);
+  }));
+  return out;
+}
+
+// ---------- As de "em todas as páginas", antes de gerar ----------
+// O resumo do OCR conta também as páginas de PDF que vão sair como imagem por causa delas. Medir desenha cada página:
+// é feito em segundo plano, uma por vez, com pausas, um instante depois da última mudança; a página que não mudou não é
+// medida de novo. page.sheet: {key, covered}.
+
+let sheetRun = 0; // cada mudança para a medida anterior
+let sheetWait = 0;
+function watchAllPages() {
+  clearTimeout(sheetWait);
+  const run = ++sheetRun;
+  if (!allPages.active() || state.busy || els.ocr.checked || els.ocrField.hidden) return;
+  sheetWait = setTimeout(() => measureAllPages(run), 400);
+}
+
+async function measureAllPages(run) {
+  const stopped = () => run !== sheetRun || state.busy;
+  const pause = async () => {
+    await nextFrame();
+    if (stopped()) throw new Cancelled();
+  };
+  for (const [page, lists] of allPagesByPage()) {
+    if (stopped()) return;
+    if (page.kind !== 'pdf' || pdfAsImage(page)) continue; // foto e Word não perdem texto; esta já conta
+    const key = coverBaseKey(page) + JSON.stringify([page.edits ?? [], ...lists.keys()]);
+    if (page.sheet?.key === key) continue;
+    let covered = false;
+    try {
+      for (const edits of lists.values()) covered ||= !!await measureCover(page, [...(page.edits ?? []), ...edits], { keep: false, pause });
+      await pause();
+    } catch (err) {
+      if (stopped()) return;
+      console.error(err);
+      covered = true; // sem conseguir medir, vale como tapado
+    }
+    page.sheet = { key, covered };
+    showOcrState();
+  }
+}
+
 // O que as edições tapam em cada página de cada arquivo. As de "em todas as páginas" mudam com a posição: cada página é
 // medida com as dela.
 async function coversIn(groups, list, extras, editsIn) {
@@ -2387,10 +2461,14 @@ async function coversIn(groups, list, extras, editsIn) {
     for (const [p, i] of group.entries()) {
       const page = list[i];
       let cover = coverOf(page);
-      if (page.cover?.failed) throw redactionError(t('Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.', { n: i + 1 }));
+      if (coverFailed(page)) throw redactionError(coverError(page));
       if (canCover(extras[g][p])) {
         announce(t('Conferindo as edições da página {n} de {total}…', { n: i + 1, total: list.length }));
-        cover = await measureCover(page, editsIn(g, p)) ?? (cover && { ...cover }); // outro objeto: esta página é só deste arquivo
+        const found = await measureCover(page, editsIn(g, p)).catch((err) => {
+          console.error(err);
+          throw redactionError(coverError(page));
+        });
+        cover = found ?? (cover && { ...cover }); // outro objeto: esta página é só deste arquivo
       }
       covers.push(cover);
     }
@@ -2617,7 +2695,17 @@ function fieldShown(control) {
 // Página de PDF que vai sair como imagem: a que tem tarja ou algo tapado por uma edição (o que está embaixo precisa
 // sumir do arquivo) e a que tem um
 // conteúdo que o app não consegue ler para saber o que ela usa (doc.unreadable, em pdf-usage.js).
-const pdfAsImage = (page) => page.kind === 'pdf' && (!!page.redactions?.length || !!coverOf(page) || !!page.doc.unreadable?.has(page.index));
+const pdfAsImage = (page) => page.kind === 'pdf' && (!!page.redactions?.length || !!coverOf(page) || coverFailed(page) || !!page.doc.unreadable?.has(page.index));
+
+// Página de PDF que sai como imagem (tarja, texto trocado ou algo tapado, também por "em todas as páginas"): sem o OCR,
+// sem texto. O resumo avisa antes.
+function showOcrState() {
+  const asImage = state.pages.filter((page) => pdfAsImage(page) || (allPages.active() && page.kind === 'pdf' && page.sheet?.covered)).length;
+  els.moreOcrState.textContent = els.ocr.checked ? t('Ligado')
+    : asImage ? `${t('Desligado')} · ${plural(asImage, '{n} página sai como imagem, sem texto', '{n} páginas saem como imagem, sem texto')}`
+      : t('Desligado');
+  els.moreOcrState.classList.toggle('more-state-warn', !els.ocr.checked && asImage > 0);
+}
 
 function updateSummaries() {
   const look = [
@@ -2635,12 +2723,8 @@ function updateSummaries() {
   els.moreAllState.textContent = on.length ? on.join(', ') : t('Nada ligado');
 
   els.moreOcr.hidden = els.ocrField.hidden;
-  // Página de PDF que sai como imagem (tarja, texto trocado ou algo tapado): sem o OCR, sem texto. O resumo avisa antes.
-  const asImage = state.pages.filter(pdfAsImage).length;
-  els.moreOcrState.textContent = els.ocr.checked ? t('Ligado')
-    : asImage ? `${t('Desligado')} · ${plural(asImage, '{n} página sai como imagem, sem texto', '{n} páginas saem como imagem, sem texto')}`
-      : t('Desligado');
-  els.moreOcrState.classList.toggle('more-state-warn', !els.ocr.checked && asImage > 0);
+  showOcrState();
+  watchAllPages();
 
   els.moreSecureState.textContent = [
     els.protect.checked ? t('Senha: ligada') : t('Senha: desligada'),
@@ -2828,11 +2912,11 @@ async function findInScannedPage(page, startEngine, { width, height }) {
 
 // Texto do OCR da foto ou da página de PDF com o recorte, o filtro, o giro e as tarjas de agora (ocrKey). Sem ele,
 // o reconhecimento roda agora e fica guardado em page.ocr: gerar o PDF depois não lê de novo. Usado pela busca de
-// dados e pelo "Copiar texto" da tela cheia.
-async function ensureOcr(page, startEngine) {
+// dados e pelo "Copiar texto" da tela cheia. always: lê também a página de PDF que já tem texto.
+async function ensureOcr(page, startEngine, always = false) {
   const key = ocrKey(page);
-  if (page.ocr?.key !== key) {
-    page.ocr = { key, ...(page.kind === 'pdf' ? await recognizePdfPage(startEngine, page) : await recognizePhoto(page, startEngine)) };
+  if (page.ocr?.key !== key || (always && page.ocr.hasText && !page.ocr.words.length)) {
+    page.ocr = { key, ...(page.kind === 'pdf' ? await recognizePdfPage(startEngine, page, always) : await recognizePhoto(page, startEngine)) };
   }
   return page.ocr;
 }
@@ -3035,16 +3119,18 @@ const COPY_WAIT_MS = 20000; // quanto, no máximo, uma cópia espera o motor da 
  * @returns {Promise<string>} o texto, nunca vazio (sem texto, dá erro CopyError com a explicação)
  */
 async function pageText(page, { signal, progress }) {
+  const covers = await copyCovers(page);
   if (isDocument(page)) {
-    const text = shownText(page);
+    // Uma letra tapada em qualquer dos arquivos sai.
+    const text = shownText(page, covers.length ? { share: (box) => Math.max(...covers.map(({ cover }) => cover.share(box))) } : coverOf(page));
     if (!text) throw copyError(t('Esta página não tem texto.'));
     return text;
   }
   const message = t('Reconhecendo o texto desta página (na primeira vez, o app baixa uns 5 MB). Fechar a tela cancela.');
   return withOcrEngine({ signal, progress, message }, async (startEngine) => {
-    const { words, hasText } = await readPageOcr(page, startEngine);
+    const { words: read, hasText, size } = await readPageOcr(page, startEngine, covers.length > 0);
     // Página de PDF com texto (a que sai como imagem é sempre lida pelo OCR): o texto do próprio PDF.
-    if (hasText && !pdfAsImage(page)) {
+    if (hasText && !pdfAsImage(page) && !covers.length) {
       const tools = await loadPdfTools();
       const { items, width, height } = await tools.pdfPageTextItems(page.doc, page.index).catch(() => {
         throw copyError(t('Não deu para ler o texto desta página. Confira a conexão e tente de novo.'));
@@ -3053,15 +3139,37 @@ async function pageText(page, { signal, progress }) {
       if (!text) throw copyError(t('Esta página não tem texto.'));
       return text;
     }
+    // A leitura é sem o que as edições da página taparam; o que as de "em todas as páginas" tapam sai aqui.
+    const words = covers.reduce((list, { cover, edits }) => wordsLeft(page, list, size, { cover, edits, since: coverOf(page) }), read);
     const text = plainText(words);
     if (!text) throw copyError(t('Não achei texto impresso nesta página.'));
     return text;
   });
 }
 
+// O que está tapado na página, medido de novo se for preciso: sem conseguir medir, nada é copiado.
+// @returns {Promise<Array<{cover: object, edits: object[]}>>} o que tapam as edições dela com as de "em todas as páginas",
+//   para cada jeito como ela sai nos arquivos; vazio quando não há nenhuma dessas, ou quando não tapam nada
+async function copyCovers(page) {
+  try {
+    await updateCover(page);
+    if (coverFailed(page)) throw new Error('A medida falhou de novo.');
+    const out = [];
+    for (const extra of allPagesByPage().get(page)?.values() ?? []) {
+      const edits = [...(page.edits ?? []), ...extra];
+      const cover = await measureCover(page, edits);
+      if (cover) out.push({ cover, edits });
+    }
+    return out;
+  } catch (err) {
+    console.error(err);
+    throw copyError(coverError(page));
+  }
+}
+
 // O OCR da página (ensureOcr), com o aviso curto quando o PDF.js não leu a página.
-function readPageOcr(page, startEngine) {
-  return ensureOcr(page, startEngine).catch((err) => {
+function readPageOcr(page, startEngine, always = false) {
+  return ensureOcr(page, startEngine, always).catch((err) => {
     // PDF que o PDF.js não leu: o título da tela cheia já diz qual é a página, e o aviso curto cabe na dica.
     if (err?.pdfPage) {
       throw copyError(t('Não deu para ler esta página para reconhecer o texto. Confira a conexão e tente de novo.'));

@@ -27,6 +27,7 @@ const ROOM = 32; // folga do pedaço, em pontos: a letra, a linha e o código de
 const BLIND = 0.35; // passa isto ou menos: não dá para ver o que está embaixo. O marca-texto e a marca d'água passam 0,7
 const EDGE = 20; // diferença de cor (0 a 255) que já é tinta: mais que o ruído do JPEG, menos que um cinza claro
 const SOFT = 24; // o mesmo, em 4 pontos: degradê e foto desfocada
+const SPAN = 30; // só em foto e página escaneada: a cor que muda isto aos poucos sob a edição, de uma ponta à outra
 const WINDOW = 0.7; // janela, em alturas da letra: numa letra 10, 5 pontos
 const [WINDOW_MIN, WINDOW_MAX] = [4, 12];
 const PHOTO_WINDOW = 5; // foto e desenho grande não têm letra para medir
@@ -54,11 +55,15 @@ export const measureSide = ({ width, height }) => Math.max(1, Math.round(Math.ma
 
 // ---------- Camadas ----------
 
-// As edições e o texto das tarjas, de baixo para cima, como paintStack: [{rects, edits}].
+// As edições e o texto das tarjas, de baixo para cima, como paintStack: [{rects, edits}]. No texto de uma tarja, written é
+// ela. place: qual é cada uma (a posição na lista de edições; no texto de uma tarja, negativo), e é por ele que se acha
+// a que foi tapada. A ordem de criação não serve: as de uma opção de "em todas as páginas" têm a mesma. Nem comparar uma
+// com a outra: duas podem ser iguais em tudo.
 export function layersOf(edits, rects, page) {
   const cut = (list, hit) => list.flatMap((edit) => (edit.type === 'image' ? [edit] : redactEdits([edit], hit, page)));
-  return stackLayers(edits, rects, page, {
-    over: (list) => list.flatMap((rect) => replacementEdits([rect], page).map((edit) => ({ ...edit, ...(rect.order === undefined ? {} : { order: rect.order }), written: true }))),
+  return stackLayers((edits ?? []).map((edit, place) => ({ ...edit, place })), rects, page, {
+    over: (list) => list.flatMap((rect) => replacementEdits([rect], page)
+      .map((edit) => ({ ...edit, ...(rect.order === undefined ? {} : { order: rect.order }), written: rect, place: -1 - rects.indexOf(rect) }))),
     cut,
   });
 }
@@ -393,6 +398,8 @@ function hits(d, { w, h, s, blind, text, letters = [], frame = null }) {
  *   página, de 0 a 1 (lettersOf)
  * @param {boolean} [options.uncertain] o desenho pode não mostrar tudo (imagem que o leitor não abre): o que uma edição
  *   opaca ou um texto pega vale como tapado
+ * @param {boolean} [options.smooth] foto ou página escaneada: a cor que muda aos poucos (SPAN) também é conteúdo. Nas
+ *   outras, por causa de uma sombra, a página perderia o texto selecionável
  * @param {(width: number, height: number) => HTMLCanvasElement} [options.make]
  * @param {() => Promise<void>} [options.pause] entre um pedaço e outro da conta: a tela continua respondendo
  * @returns {Promise<Cover | null>} null: nada foi tapado
@@ -400,14 +407,17 @@ function hits(d, { w, h, s, blind, text, letters = [], frame = null }) {
  * @typedef {object} Cover
  * @property {number} width do desenho medido, em pixels
  * @property {number} height
- * @property {Map<object | null, Patch>} patches o que sai de baixo: null, a página; uma edição, ela mesma
- * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => number} share a parte tapada de uma caixa da
- *   página (de 0 a 1 nela), de 0 a 1
+ * @property {Map<number | null, Patch>} patches o que sai de baixo: null, a página; um número, a edição com esse place
+ *   (layersOf)
+ * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => number} share a parte da página tapada numa
+ *   caixa (de 0 a 1 nela), de 0 a 1
+ * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => number} shareAll o mesmo, somando a parte
+ *   tapada de cada edição que está embaixo: passa de 1 quando há mais de uma coisa tapada ali
  *
  * @typedef {{x: number, y: number, picture: (wipe: boolean, plain?: boolean) => HTMLCanvasElement}} Patch em pixels do desenho medido.
  *   picture: a cor do fundo nos pontos cegos e, com wipe, também no que o texto do Editar tapou (para o OCR)
  */
-export async function findCovered({ base, page, edits, redactions = [], letters = [], uncertain = false, make = newCanvas, pause = async () => {} }) {
+export async function findCovered({ base, page, edits, redactions = [], letters = [], uncertain = false, smooth = false, make = newCanvas, pause = async () => {} }) {
   if (!edits?.length) return null;
   const [w, h] = [base.width, base.height];
   const s = w / page.width;
@@ -459,6 +469,7 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
         await pause();
       }
     }
+    if (!hit && smooth && (key === null || frame)) hit = gradual(read, { region, frame, w, h, s, clear });
     if (!hit && key === null && (uncertain || small)) {
       // A medida pode não ter visto tudo: vale o que está embaixo do que tapa.
       let dark = 0;
@@ -500,7 +511,7 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
     if (!MARKS.has(edit.type)) {
       const frame = edit.type === 'image'
         ? { x0: Math.ceil(edit.x0 * w), y0: Math.ceil(edit.y0 * h), x1: Math.floor(edit.x1 * w), y1: Math.floor(edit.y1 * h) } : null;
-      await check(edit, draw, box, { frame });
+      await check(edit.place, draw, box, { frame });
     }
     for (let ty = box.y0; ty < box.y1; ty += TILE) {
       for (let tx = box.x0; tx < box.x1; tx += TILE) {
@@ -531,6 +542,78 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
   }
   found.get(null).back = backdrop(ctx, found.get(null), s);
   return coverOf(found, { w, h, make });
+}
+
+// A cor que muda aos poucos (foto desfocada, pele, radiografia): cada ponto quase não difere do vizinho, então vale a
+// diferença entre as pontas. Quadros de 5 pontos quase todos cegos, cada um com a cor média (o ruído some nela), e, nos
+// que se encostam, o mais claro contra o mais escuro. O quadro com borda nítida fica de fora: ele já é tinta quando é
+// conteúdo, e assim um fundo liso ao lado de outro não conta. Traço de rubrica e de letra não enche um quadro.
+function gradual(read, { region, frame, w, h, s, clear }) {
+  const side = Math.max(3, Math.round(PHOTO_WINDOW * s));
+  const near = Math.max(1, Math.round(s));
+  const [gw, gh] = [region.x1 - region.x0, region.y1 - region.y0];
+  const [columns, rows] = [Math.ceil(gw / side), Math.ceil(gh / side)];
+  const inside = (x, y) => !frame || (x >= frame.x0 && x < frame.x1 && y >= frame.y0 && y < frame.y1);
+  const layers = []; // de cada desenho, a cor média dos quadros que valem
+  const band = Math.max(1, Math.floor(TILE / side));
+  for (let top = 0; top < rows; top += band) {
+    const area = { x0: Math.max(0, region.x0 - near), y0: Math.max(0, region.y0 + top * side - near), x1: Math.min(w, region.x1 + near), y1: Math.min(h, region.y0 + Math.min(gh, (top + band) * side) + near) };
+    const [rw, rh] = [area.x1 - area.x0, area.y1 - area.y0];
+    read(area, rw, rh).forEach((d, n) => {
+      const colors = (layers[n] ??= new Array(columns * rows));
+      const edge = new Uint8Array(rw * rh);
+      for (let y = 0, p = 0; y < rh; y++) {
+        for (let x = 0; x < rw; x++, p++) {
+          if (x + near < rw && apart(d, p * 4, (p + near) * 4) >= EDGE) edge[p] = edge[p + near] = 1;
+          if (y + near < rh && apart(d, p * 4, (p + near * rw) * 4) >= EDGE) edge[p] = edge[p + near * rw] = 1;
+        }
+      }
+      for (let row = top; row < Math.min(rows, top + band); row++) {
+        for (let column = 0; column < columns; column++) {
+          const [left, high] = [region.x0 + column * side, region.y0 + row * side];
+          let [count, edges, r, g, b] = [0, 0, 0, 0, 0];
+          for (let y = high; y < Math.min(region.y1, high + side); y++) {
+            for (let x = left; x < Math.min(region.x1, left + side); x++) {
+              if (clear[y * w + x] > BLIND * 255 || !inside(x, y)) continue;
+              const p = (y - area.y0) * rw + x - area.x0;
+              count++;
+              edges += edge[p];
+              r += d[p * 4]; g += d[p * 4 + 1]; b += d[p * 4 + 2];
+            }
+          }
+          if (count >= COVER * side * side && edges <= 0.1 * count) colors[row * columns + column] = [r / count, g / count, b / count];
+        }
+      }
+    });
+  }
+  let hit = null;
+  for (const colors of layers) {
+    const seen = new Set();
+    for (let start = 0; start < colors.length; start++) {
+      if (!colors[start] || seen.has(start)) continue;
+      seen.add(start);
+      const cells = [start]; // cresce enquanto acha vizinhos
+      const [low, high] = [[...colors[start]], [...colors[start]]];
+      for (const cell of cells) {
+        colors[cell].forEach((v, c) => { low[c] = Math.min(low[c], v); high[c] = Math.max(high[c], v); });
+        const column = cell % columns;
+        for (const [next, ok] of [[cell - 1, column > 0], [cell + 1, column < columns - 1], [cell - columns, true], [cell + columns, true]]) {
+          if (!ok || !colors[next] || seen.has(next)) continue;
+          seen.add(next);
+          cells.push(next);
+        }
+      }
+      if (!low.some((v, c) => high[c] - v >= SPAN)) continue;
+      hit ??= new Uint8Array(gw * gh);
+      for (const cell of cells) {
+        const [left, high] = [(cell % columns) * side, Math.floor(cell / columns) * side];
+        for (let y = high; y < Math.min(gh, high + side); y++) {
+          for (let x = left; x < Math.min(gw, left + side); x++) if (clear[(region.y0 + y) * w + region.x0 + x] <= BLIND * 255) hit[y * gw + x] = 1;
+        }
+      }
+    }
+  }
+  return hit;
 }
 
 // A menor caixa, dentro de limit, com todos os pontos que passam no teste.
@@ -589,13 +672,19 @@ function coverOf(found, { w, h, make }) {
     };
     patches.set(key, { x: x0, y: y0, picture });
   }
-  const page = found.get(null);
-  const inHit = sums(page.w, page.h, (p) => page.hit[p]);
-  const share = ({ x0, y0, x1, y1 }) => {
+  // Contado na hora, sem tabela: as caixas são de letra e de palavra, e uma tabela por página pesaria na memória.
+  const part = (patch, { x0, y0, x1, y1 }) => {
     const [a, b, c, d] = [Math.floor(x0 * w), Math.floor(y0 * h), Math.ceil(x1 * w), Math.ceil(y1 * h)];
-    return inHit(a - page.x0, b - page.y0, c - page.x0, d - page.y0) / Math.max(1, (c - a) * (d - b));
+    let count = 0;
+    for (let y = Math.max(b, patch.y0); y < Math.min(d, patch.y0 + patch.h); y++) {
+      const from = (y - patch.y0) * patch.w - patch.x0;
+      for (let x = Math.max(a, patch.x0); x < Math.min(c, patch.x0 + patch.w); x++) count += patch.hit[from + x];
+    }
+    return count / Math.max(1, (c - a) * (d - b));
   };
-  return { width: w, height: h, patches, share };
+  const share = (box) => part(found.get(null), box);
+  const shareAll = (box) => [...found.values()].reduce((sum, patch) => sum + part(patch, box), 0);
+  return { width: w, height: h, patches, share, shareAll };
 }
 
 /**
@@ -630,8 +719,6 @@ export function paintLayer(ctx, cover, key, unit, { wipe = false, erase = false,
 export function paintCovered(ctx, cover, { page, edits, redactions = [], wipe = false, area = { x: 0, y: 0, width: ctx.canvas.width, height: ctx.canvas.height } }) {
   const unit = [area.width, 0, 0, area.height, area.x, area.y];
   paintLayer(ctx, cover, null, unit, { wipe });
-  // As mesmas camadas da medida; a edição tapada é achada pela ordem dela na pilha.
-  const keys = [...cover.patches.keys()].filter(Boolean);
   for (const layer of layersOf(edits, redactions, page)) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -643,13 +730,10 @@ export function paintCovered(ctx, cover, { page, edits, redactions = [], wipe = 
     ctx.restore();
     for (const edit of layer.edits) {
       paintEdits(ctx, [edit], page, area);
-      const key = keys.find((each) => sameEdit(each, edit));
-      if (key) paintLayer(ctx, cover, key, unit, { wipe });
+      paintLayer(ctx, cover, edit.place, unit, { wipe });
     }
   }
 }
-
-export const sameEdit = (a, b) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * As letras de um texto, cada uma com a caixa dela e a posição na frase (at), sem os espaços nem os traços e pontos das linhas de preencher.
