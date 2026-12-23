@@ -12,13 +12,15 @@
 // ao abrir (pdf-crypt.js) e a chave é descartada; daí em diante ele é lido como qualquer outro.
 import { inflate, InflateError } from './inflate.js';
 import { prepareLayers } from './pdf-layers.js';
-import { prepareUsage, pageMarks, usedEntries, isStray } from './pdf-usage.js';
+import { prepareUsage, pageMarks, usedEntries, isStray, flattenAnnotations, inflateWhole, Unreadable } from './pdf-usage.js';
 import { ocrLayer, OCR_FONT } from './ocr-layer.js';
 import { editsContent, resourceCollector, ObjectRef } from './edits.js';
 import { STANDARD_FONTS } from './pdf.js';
 import { isExtraFont } from './fonts.js';
 import './edit-types.js';
 import { t } from './i18n.js';
+
+export { flattenAnnotations };
 
 export class PdfError extends Error {}
 
@@ -548,7 +550,10 @@ class PdfDocument {
         throw new PdfError(t('Filtro não suportado na estrutura do PDF: {filter}', { filter: filter instanceof PdfName ? filter.value : t('inválido') }));
       }
       const limit = Math.min(this.limits.maxStreamSize, this.limits.maxTotalSize - this.decoded);
-      data = await inflate(data, 'deflate', limit, { lenient: true });
+      data = await inflateWhole(data, limit).catch((err) => {
+        if (!(err instanceof Unreadable)) throw err;
+        return inflate(data, 'deflate', limit, { lenient: true }); // quebrado de verdade: o que der
+      });
       this.decoded += data.length;
       const param = this.resolve(Array.isArray(params) ? params[i] : params);
       data = unpredict(data, param instanceof PdfDict ? param : null);
@@ -812,51 +817,6 @@ class PdfDocument {
 }
 
 // ---------- Cópia de páginas ----------
-
-// Aparências visíveis das anotações de uma página, já posicionadas: [{stream, matrix}].
-// matrix leva a caixa da aparência (BBox, transformada pela Matrix dela) até o retângulo da anotação (Rect).
-// fill: campos com valor (opção fill do copyPages), pelo número do widget: a aparência nova (stream) ou o estado
-// escolhido (state), no lugar do /AP /N e do /AS guardados no arquivo.
-export function flattenAnnotations(doc, page, fill) {
-  const annots = doc.resolve(page.node.get('Annots'));
-  if (!Array.isArray(annots)) return [];
-  const out = [];
-  for (const ref of annots.slice(0, 2000)) {
-    const annot = doc.resolve(ref);
-    if (!(annot instanceof PdfDict)) continue;
-    const flags = doc.resolve(annot.get('F')) ?? 0;
-    const subtype = doc.resolve(annot.get('Subtype'));
-    if (flags & (2 | 32) || isName(subtype, 'Popup') || isName(subtype, 'Link')) continue; // oculta, sem exibição, ou só clique
-    if (doc.layers?.isHidden(annot.get('OC'))) continue; // numa camada oculta
-    const chosen = ref instanceof PdfRef ? fill?.get(ref.num) : undefined;
-    let appearance = chosen?.stream ?? doc.resolve(doc.resolve(annot.get('AP'))?.get?.('N'));
-    if (appearance instanceof PdfDict) { // um estado por valor (caixa de seleção marcada ou não)
-      const state = typeof chosen?.state === 'string' ? new PdfName(chosen.state) : doc.resolve(annot.get('AS'));
-      appearance = state instanceof PdfName ? doc.resolve(appearance.get(state.value)) : null;
-    }
-    if (!(appearance instanceof PdfStream)) continue;
-    appearance = doc.layers?.streams.get(appearance) ?? appearance; // sem o que estiver em camadas ocultas
-    const rect = doc.box(annot.get('Rect'));
-    const bbox = doc.box(appearance.dict.get('BBox'));
-    if (!rect || !bbox) continue;
-    const m = doc.resolve(appearance.dict.get('Matrix'));
-    const [a, b, c, d, e, f] = Array.isArray(m) && m.length === 6 && m.every((v) => typeof v === 'number') ? m : [1, 0, 0, 1, 0, 0];
-    const corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[0], bbox[3]], [bbox[2], bbox[3]]]
-      .map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
-    const xs = corners.map(([x]) => x);
-    const ys = corners.map(([, y]) => y);
-    const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-    if (box[2] - box[0] <= 0 || box[3] - box[1] <= 0) continue;
-    const sx = (rect[2] - rect[0]) / (box[2] - box[0]);
-    const sy = (rect[3] - rect[1]) / (box[3] - box[1]);
-    // Aparência sem /Subtype /Form não pode ser desenhada com Do: completa o dicionário.
-    const dict = new PdfDict(appearance.dict);
-    dict.set('Type', new PdfName('XObject'));
-    dict.set('Subtype', new PdfName('Form'));
-    out.push({ stream: new PdfStream(dict, appearance.data), matrix: [sx, 0, 0, sy, rect[0] - box[0] * sx, rect[1] - box[1] * sy] });
-  }
-  return out;
-}
 
 // Chaves que não vão para o PDF novo, em qualquer objeto copiado: metadados, ações e estrutura.
 // /OC (a camada de uma imagem ou formulário) também sai: sem a tabela de camadas, ela não tem mais efeito.

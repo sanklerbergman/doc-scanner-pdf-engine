@@ -7,8 +7,10 @@
 // Conteúdo que não dá para ler com segurança (compactado num formato desconhecido, corrompido, operador que não existe):
 // a página entra em doc.unreadable e não é copiada. O app a transforma em imagem, como a página com tarja.
 //
-// Importa do pdf-reader.js, que importa este arquivo de volta: os dois só se usam dentro das funções.
-import { PdfDict, PdfName, PdfRef, PdfStream, PdfError, isName, DROPPED_KEYS, flattenAnnotations, unpredict } from './pdf-reader.js';
+// Importa do pdf-reader.js, que importa este arquivo de volta: os dois só se usam dentro das funções. Uma aba aberta
+// antes de uma atualização pode ter o pdf-reader.js da versão anterior na memória: só importe daqui o que ele já
+// exportava antes da 5.13.2.
+import { PdfDict, PdfName, PdfRef, PdfStream, PdfError, isName, DROPPED_KEYS, unpredict } from './pdf-reader.js';
 import { inflate, InflateError } from './inflate.js';
 
 export { openPdf } from './pdf-reader.js';
@@ -21,7 +23,12 @@ const MAX_CONTENTS = 100000; // formulários, padrões e letras lidos por arquiv
 const MAX_DECODED = 1024 * 1024 * 1024; // conteúdo descompactado por arquivo
 const MAX_CONTENT = 128 * 1024 * 1024; // por conteúdo
 
-class Unreadable extends Error {}
+/** Limites para reabrir um PDF que o próprio app montou: ele soma vários PDFs de origem, cada um com o limite dele. */
+export const OWN_LIMITS = {
+  maxObjects: Infinity, maxPages: Infinity, maxStreamSize: 512 * 1024 * 1024, maxTotalSize: Infinity, maxContents: Infinity, maxDecoded: Infinity,
+};
+
+export class Unreadable extends Error {}
 
 // ---------- Descompactação do conteúdo ----------
 
@@ -132,12 +139,48 @@ function join(parts, size) {
   return out;
 }
 
+/**
+ * Descompacta por inteiro, ou recusa. O navegador para no meio quando sobra um byte depois dos dados ou quando o
+ * checksum do fim não confere, e entrega só uma parte: aqui, a parte nunca passa por inteiro.
+ */
+export async function inflateWhole(data, limit) {
+  const attempt = async (raw, format) => {
+    try {
+      return await inflate(raw, format, limit);
+    } catch (err) {
+      if (err instanceof InflateError && err.reason === 'corrupted') return null;
+      throw err;
+    }
+  };
+  // O fim de linha antes do "endstream" às vezes conta no tamanho do stream.
+  let end = data.length;
+  for (let extra = 0; extra <= 4; extra++) {
+    const whole = await attempt(data.subarray(0, end), 'deflate');
+    if (whole) return whole;
+    if (end < 3 || !isSpace(data[end - 1])) break;
+    end--;
+  }
+  // Checksum errado ou ausente: os dados sem o cabeçalho e sem ele precisam terminar exatamente onde deviam.
+  if (data.length > 6 && (data[0] & 15) === 8 && !(data[1] & 32)) {
+    for (const cut of new Set([data.length - 4, end - 4, data.length, end])) {
+      const whole = cut > 2 ? await attempt(data.subarray(2, cut), 'deflate-raw') : null;
+      if (whole) return whole;
+    }
+    // Quem gravou parou num ponto de descarga (00 00 FF FF), sem o bloco final: tudo o que ele gravou está lá.
+    if (end > 6 && [0, 0, 255, 255].every((b, k) => data[end - 4 + k] === b)) {
+      const whole = await attempt(join([data.subarray(2, end), Uint8Array.of(3, 0)], end), 'deflate-raw');
+      if (whole) return whole;
+    }
+  }
+  throw new Unreadable();
+}
+
 const FILTERS = {
   FlateDecode: 'flate', Fl: 'flate', LZWDecode: 'lzw', LZW: 'lzw', ASCII85Decode: 'a85', A85: 'a85',
   ASCIIHexDecode: 'hex', AHx: 'hex', RunLengthDecode: 'run', RL: 'run',
 };
 
-async function decodeContent(doc, stream, budget) {
+export async function decodeContent(doc, stream, budget) {
   const listOf = (value) => (Array.isArray(value) ? value : value == null ? [] : [value]);
   const filters = listOf(doc.resolve(stream.dict.get('Filter')));
   if (!filters.every((item) => doc.resolve(item) instanceof PdfName)) return new Uint8Array(0); // nenhum leitor lê: vai vazio na cópia
@@ -149,7 +192,7 @@ async function decodeContent(doc, stream, budget) {
     const param = doc.resolve(params[i]);
     const dict = param instanceof PdfDict ? param : null;
     const kind = filter instanceof PdfName ? FILTERS[filter.value] : null;
-    if (kind === 'flate') data = data.length ? await inflate(data, 'deflate', MAX_CONTENT, { lenient: true }) : data;
+    if (kind === 'flate') data = data.length ? await inflateWhole(data, MAX_CONTENT) : data;
     else if (kind === 'lzw') data = lzw(data, doc.resolve(dict?.get('EarlyChange')) === 0 ? 0 : 1);
     else if (kind === 'a85') data = ascii85(data);
     else if (kind === 'hex') data = asciiHex(data);
@@ -167,46 +210,94 @@ async function decodeContent(doc, stream, budget) {
 
 // ---------- Leitura do conteúdo ----------
 
-const isSpace = (b) => b === 32 || b === 10 || b === 13 || b === 9 || b === 0 || b === 12;
-const isDelimiter = (b) => b === 0x28 || b === 0x29 || b === 0x3c || b === 0x3e || b === 0x5b || b === 0x5d || b === 0x7b || b === 0x7d || b === 0x2f || b === 0x25;
+// O tipo de cada byte: 1 espaço, 2 separador, 4 parte de um número, 0 o resto. A tabela é o que mais pesa no tempo.
+const KIND = new Uint8Array(256);
+for (const b of [32, 10, 13, 9, 0, 12]) KIND[b] = 1;
+for (const c of '()<>[]{}/%') KIND[c.charCodeAt(0)] = 2;
+for (const c of '0123456789.-+') KIND[c.charCodeAt(0)] = 4;
+const isSpace = (b) => KIND[b] === 1;
+const isDelimiter = (b) => KIND[b] === 2;
+const isNumeric = (b) => KIND[b] === 4;
 
 const OPERATORS = new Set(['b', 'B', 'b*', 'B*', 'BDC', 'BI', 'BMC', 'BT', 'BX', 'c', 'cm', 'CS', 'cs', 'd', 'd0', 'd1', 'Do',
   'DP', 'EI', 'EMC', 'ET', 'EX', 'f', 'F', 'f*', 'G', 'g', 'gs', 'h', 'i', 'ID', 'j', 'J', 'K', 'k', 'l', 'm', 'M', 'MP', 'n', 'q', 'Q',
   're', 'RG', 'rg', 'ri', 's', 'S', 'SC', 'sc', 'SCN', 'scn', 'sh', 'T*', 'Tc', 'Td', 'TD', 'Tf', 'Tj', 'TJ', 'TL', 'Tm', 'Tr', 'Ts',
   'Tw', 'Tz', 'v', 'w', 'W', 'W*', 'y', "'", '"', 'true', 'false', 'null']);
+// Os mesmos operadores pelos bytes: uma página de desenho tem milhões deles, e montar o texto de cada um custa caro.
+const codeOf = (bytes, start, end) => {
+  let code = 0;
+  for (let k = start; k < end; k++) code = code * 256 + bytes[k];
+  return code;
+};
+const BY_CODE = new Map([...OPERATORS].map((op) => [codeOf(new TextEncoder().encode(op), 0, op.length), op]));
+const SHORT = Array.from({ length: 256 }, (_, b) => BY_CODE.get(b)); // os de uma letra, os mais comuns
 
-// Fim de uma imagem embutida: "EI" entre espaços, e o que vem depois tem cara de conteúdo (só letras e sinais).
-// Alguns programas colam o EI nos dados: só vale se não houver nenhum separado.
-function imageEnd(data, from, glued = false) {
+// O que pode vir logo depois de uma imagem embutida: um operador, um número, um nome, um texto ou uma lista.
+function startsLikeContent(data, from) {
+  let k = from;
+  while (k < data.length && isSpace(data[k])) k++;
+  if (k >= data.length || isNumeric(data[k]) || isDelimiter(data[k])) return true;
+  const start = k;
+  while (k < data.length && k - start < 6 && !isSpace(data[k]) && !isDelimiter(data[k])) k++;
+  return k - start < 6 && BY_CODE.has(codeOf(data, start, k));
+}
+
+// Fim de uma imagem embutida: o primeiro "EI", separado ou colado nos dados, seguido de espaço e de algo que tem cara
+// de conteúdo (só letras e sinais, começando por um operador ou um operando).
+function imageEnd(data, from) {
   for (let i = from; i + 1 < data.length; i++) {
-    if (data[i] !== 0x45 || data[i + 1] !== 0x49 || (!glued && !isSpace(data[i - 1]))) continue;
+    if (data[i] !== 0x45 || data[i + 1] !== 0x49) continue;
     if (i + 2 < data.length && !isSpace(data[i + 2])) continue;
     let k = i + 2;
     const end = Math.min(data.length, i + 18);
     while (k < end && (isSpace(data[k]) || (data[k] > 32 && data[k] < 127))) k++;
-    if (k === end) return i + 2;
+    if (k === end && startsLikeContent(data, i + 2)) return i + 2;
   }
-  if (!glued) return imageEnd(data, from, true);
   throw new Unreadable();
 }
 
+const INLINE_COLORS = { G: 1, DeviceGray: 1, RGB: 3, DeviceRGB: 3, CMYK: 4, DeviceCMYK: 4, I: 1, Indexed: 1 };
+
+// Onde os dados de uma imagem embutida terminam com certeza, a partir das chaves dela; from quando não dá para saber.
+function imageDataEnd(data, from, keys) {
+  const filter = keys.get('F') ?? keys.get('Filter');
+  if (filter === undefined) {
+    const mask = (keys.get('IM') ?? keys.get('ImageMask')) === 'true';
+    const [width, height, depth] = [['W', 'Width'], ['H', 'Height'], ['BPC', 'BitsPerComponent']].map(([a, b]) => Number(keys.get(a) ?? keys.get(b)));
+    const bits = mask ? 1 : depth * INLINE_COLORS[keys.get('CS') ?? keys.get('ColorSpace')];
+    const size = Math.ceil((width * bits) / 8) * height;
+    let end = from + size;
+    if (!(size >= 0) || end > data.length) return from;
+    while (end < data.length && isSpace(data[end])) end++;
+    return data[end] === 0x45 && data[end + 1] === 0x49 ? end : from; // o tamanho não bate: procura
+  }
+  // Dados em letras: podem ter um "EI" no meio, mas têm uma marca de fim.
+  const mark = { A85: [0x7e, 0x3e], ASCII85Decode: [0x7e, 0x3e], AHx: [0x3e], ASCIIHexDecode: [0x3e] }[filter];
+  if (!mark) return from;
+  for (let i = from; i < data.length; i++) if (mark.every((b, k) => data[i + k] === b)) return i + mark.length;
+  return from;
+}
+
 /**
- * Os nomes de recursos que um conteúdo chama, por lista.
+ * Lê um conteúdo, operador por operador.
  * @param {Uint8Array} data o conteúdo já descompactado
- * @returns {Record<string, Set<string>>}
+ * @param {(op: string, names: string[], operands: number[], at: number) => void} on names: os nomes soltos antes do
+ *   operador (na imagem embutida, BI, os nomes de cor); operands: onde cada número solto começa (numberAt); at: onde
+ *   o operador termina. As duas listas são reaproveitadas: quem quiser guardar, copie
+ * @param {{numbers?: boolean}} [options] numbers: falso para não anotar os números, o que é mais rápido
  */
-export function contentNames(data) {
-  const used = Object.fromEntries(CATEGORIES.map((key) => [key, new Set()]));
+export function readContent(data, on, { numbers = true } = {}) {
   const n = data.length;
   let i = 0;
-  let depth = 0; // dentro de << >> ou [ ]: os nomes de lá não são o operando
-  let names = []; // os nomes soltos antes do operador
+  let depth = 0; // dentro de << >> ou [ ]: os nomes e números de lá não são o operando
+  const names = [];
+  const operands = [];
   let lenient = 0; // entre BX e EX, operador desconhecido é ignorado
 
   const nameAt = () => { // i logo depois da barra
     let out = '';
     while (i < n && !isSpace(data[i]) && !isDelimiter(data[i])) out += String.fromCharCode(data[i++]);
-    return out.replace(/#([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    return out.includes('#') ? out.replace(/#([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))) : out;
   };
   const skipString = () => { // i logo depois do parêntese
     for (let open = 1; open; i++) {
@@ -219,7 +310,13 @@ export function contentNames(data) {
 
   // Imagem embutida (BI chaves ID dados EI): só a cor dela pode ser um nome da lista.
   const inlineImage = () => {
+    const keys = new Map(); // chave → o primeiro valor dela
+    const colors = [];
     let previous = null;
+    const value = (item) => {
+      if (previous !== null && !keys.has(previous)) keys.set(previous, item);
+      previous = null;
+    };
     for (;;) {
       while (i < n && isSpace(data[i])) i++;
       if (i >= n) throw new Unreadable();
@@ -227,34 +324,50 @@ export function contentNames(data) {
       if (b === 0x2f) {
         i++;
         const name = nameAt();
-        if (previous === 'CS' || previous === 'ColorSpace') used.ColorSpace.add(name);
-        previous = name;
-        continue;
-      }
-      previous = null;
-      if (b === 0x28) { i++; skipString(); } else if (isDelimiter(b)) {
-        if (b === 0x25) while (i < n && data[i] !== 10 && data[i] !== 13) i++;
-        else {
-          i++;
-          if (b === 0x5b) { // /CS [/Indexed /Cs1 …]
-            while (i < n && data[i] !== 0x5d) {
-              if (data[i] === 0x2f) { i++; used.ColorSpace.add(nameAt()); } else if (data[i] === 0x28) { i++; skipString(); } else i++;
-            }
-          }
+        if (previous === 'CS' || previous === 'ColorSpace') colors.push(name);
+        if (previous === null) previous = name;
+        else value(name);
+      } else if (b === 0x28) { i++; skipString(); value(''); } else if (b === 0x25) while (i < n && data[i] !== 10 && data[i] !== 13) i++;
+      else if (b === 0x5b) { // /CS [/Indexed /Cs1 …], /F [/A85 /Fl]
+        i++;
+        let first = '';
+        const color = previous === 'CS' || previous === 'ColorSpace';
+        while (i < n && data[i] !== 0x5d) {
+          if (data[i] === 0x2f) {
+            i++;
+            const name = nameAt();
+            first ||= name;
+            if (color) colors.push(name);
+          } else if (data[i] === 0x28) { i++; skipString(); } else i++;
         }
-      } else {
+        i++;
+        value(first);
+      } else if (isDelimiter(b)) i++;
+      else {
         const start = i;
         while (i < n && !isSpace(data[i]) && !isDelimiter(data[i])) i++;
         if (i - start === 2 && data[start] === 0x49 && data[start + 1] === 0x44) break; // ID
+        value(String.fromCharCode(...data.subarray(start, Math.min(i, start + 32))));
       }
     }
-    i = imageEnd(data, i + 1);
+    i = imageEnd(data, imageDataEnd(data, i + 1, keys));
+    return colors;
   };
 
   while (i < n) {
     const b = data[i];
-    if (isSpace(b)) i++;
-    else if (b === 0x25) while (i < n && data[i] !== 10 && data[i] !== 13) i++;
+    const kind = KIND[b];
+    if (kind === 1) i++;
+    else if (kind === 4) {
+      if (numbers && !depth) operands.push(i);
+      do i++; while (i < n && KIND[data[i]] === 4);
+      // Operador colado no número ("40Tf"): é lido na próxima volta. "1e5" é um número que alguns programas escrevem.
+      if (i < n && (data[i] | 32) === 0x65) {
+        let k = i + 1;
+        while (k < n && isNumeric(data[k])) k++;
+        if (k > i + 1 && (k === n || isSpace(data[k]) || isDelimiter(data[k]))) i = k;
+      }
+    } else if (b === 0x25) while (i < n && data[i] !== 10 && data[i] !== 13) i++;
     else if (b === 0x2f) {
       i++;
       const name = nameAt();
@@ -268,30 +381,46 @@ export function contentNames(data) {
     } else if (isDelimiter(b)) i++; // chave ou parêntese perdido: os leitores ignoram
     else {
       const start = i;
-      while (i < n && !isSpace(data[i]) && !isDelimiter(data[i])) i++;
-      if ((b >= 0x30 && b <= 0x39) || b === 0x2b || b === 0x2d || b === 0x2e) continue; // número
-      let op = '';
-      for (let k = start; k < Math.min(i, start + 32); k++) op += String.fromCharCode(data[k]);
+      do i++; while (i < n && KIND[data[i]] !== 1 && KIND[data[i]] !== 2);
+      const op = i - start === 1 ? SHORT[b] : i - start < 6 ? BY_CODE.get(codeOf(data, start, i)) : undefined;
       if (depth && (op === 'true' || op === 'false' || op === 'null')) continue;
       depth = 0; // lista ou dicionário sem fim: o operador fecha
-      if (!OPERATORS.has(op)) {
+      if (op === undefined) {
         if (!lenient) throw new Unreadable();
       } else if (op === 'BX') lenient++;
       else if (op === 'EX') lenient = Math.max(0, lenient - 1);
-      else if (op === 'BI') inlineImage();
-      else if (names.length) {
-        const last = names.at(-1);
-        if (op === 'Do') used.XObject.add(last);
-        else if (op === 'Tf') used.Font.add(last);
-        else if (op === 'gs') used.ExtGState.add(last);
-        else if (op === 'cs' || op === 'CS') used.ColorSpace.add(last);
-        else if (op === 'scn' || op === 'SCN') used.Pattern.add(last);
-        else if (op === 'sh') used.Shading.add(last);
-        else if ((op === 'BDC' || op === 'DP') && names.length > 1) used.Properties.add(last);
-      }
-      names = [];
+      else if (op === 'BI') on(op, inlineImage(), operands, i);
+      else on(op, names, operands, i);
+      if (names.length) names.length = 0; // esvaziar sem precisar, milhões de vezes, custa caro
+      if (operands.length) operands.length = 0;
     }
   }
+}
+
+/** O número que começa em data[at]. */
+export function numberAt(data, at) {
+  let end = at;
+  while (end < data.length && (isNumeric(data[end]) || (data[end] | 32) === 0x65)) end++;
+  const text = String.fromCharCode(...data.subarray(at, Math.min(end, at + 64)));
+  const value = parseFloat(text.replace(/^[+-]+(?=[+-])/, ''));
+  return Number.isFinite(value) ? value : 0;
+}
+
+const CALLS = { Do: 'XObject', Tf: 'Font', gs: 'ExtGState', cs: 'ColorSpace', CS: 'ColorSpace', scn: 'Pattern', SCN: 'Pattern', sh: 'Shading' };
+
+/**
+ * Os nomes de recursos que um conteúdo chama, por lista.
+ * @param {Uint8Array} data o conteúdo já descompactado
+ * @returns {Record<string, Set<string>>}
+ */
+export function contentNames(data) {
+  const used = Object.fromEntries(CATEGORIES.map((key) => [key, new Set()]));
+  readContent(data, (op, names) => {
+    if (!names.length) return;
+    if (op === 'BI') for (const name of names) used.ColorSpace.add(name);
+    else if (CALLS[op]) used[CALLS[op]].add(names.at(-1));
+    else if ((op === 'BDC' || op === 'DP') && names.length > 1) used.Properties.add(names.at(-1));
+  }, { numbers: false });
   return used;
 }
 
@@ -301,17 +430,23 @@ export function contentNames(data) {
 const ownResources = (stream, inherited) => stream.dict.get('Resources') ?? inherited;
 
 // O stream que vai para a cópia: o refeito sem as camadas ocultas (pdf-layers.js), quando há.
-const current = (doc, stream) => doc.layers?.streams.get(stream) ?? stream;
+export const current = (doc, stream) => doc.layers?.streams.get(stream) ?? stream;
 
 /**
  * Percorre o que um conteúdo usa e chama os visitantes. Cada par (conteúdo, lista) uma vez só.
  * @param {object} doc
- * @param {{role: (value: object, role: string) => void, use: (map: PdfDict, name: string) => void,
+ * @param {{role: (value: object, role: string, glyph?: boolean) => void, use: (map: PdfDict, name: string) => void,
  *   names: (stream: PdfStream) => Record<string, Set<string>> | null, failed: () => void}} on
  */
 function walker(doc, on) {
-  const seen = new Map(); // conteúdo → Set das listas com que já foi lido
+  const seen = new Map(); // conteúdo → listas com que já foi lido, com os nomes que cada uma não tem
+  let page = null; // a lista da página: vários leitores procuram nela o nome que falta na lista do bloco
+  let missed = new Set(); // as faltas já procuradas nesta página
   const queue = [];
+  const startPage = (resources) => {
+    page = resources;
+    missed = new Set();
+  };
   const content = (stream, resources) => queue.push([stream, resources]);
   // Uma cor pode apontar para outra da mesma lista pelo nome ([/Indexed /Cs1 …]).
   const color = (value, resources, depth = 0) => {
@@ -349,7 +484,7 @@ function walker(doc, on) {
     if (letters instanceof PdfDict) {
       for (const item of letters.values()) {
         const stream = doc.resolve(item);
-        if (stream instanceof PdfStream) { on.role(stream, 'content'); content(stream, own); }
+        if (stream instanceof PdfStream) { on.role(stream, 'content', true); content(stream, own); }
       }
     }
   };
@@ -405,15 +540,78 @@ function walker(doc, on) {
       }
     }
   };
+  // Os nomes que a lista não tem, ou null.
+  const missing = (names, list) => {
+    let some = false;
+    const left = Object.fromEntries(CATEGORIES.map((key) => {
+      const map = doc.resolve(list?.get?.(key));
+      const absent = [...names[key]].filter((name) => !(map instanceof PdfDict && map.has(name)));
+      if (absent.length) some = true;
+      return [key, new Set(absent)];
+    }));
+    return some ? left : null;
+  };
   const step = (stream, resources, names) => {
     const list = doc.resolve(resources);
-    if (!seen.has(stream)) seen.set(stream, new Set());
-    if (seen.get(stream).has(list)) return;
-    seen.get(stream).add(list);
-    if (names) use(names, resources);
-    else on.failed();
+    if (!seen.has(stream)) seen.set(stream, new Map());
+    const lists = seen.get(stream);
+    if (!lists.has(list)) {
+      lists.set(list, names && missing(names, list));
+      if (names) use(names, resources);
+      else on.failed();
+    }
+    const left = lists.get(list);
+    if (left && !missed.has(left) && doc.resolve(page) !== list) {
+      missed.add(left);
+      use(left, page);
+    }
   };
-  return { queue, form, use, step };
+  return { queue, form, use, step, startPage };
+}
+
+// Aparências visíveis das anotações de uma página, já posicionadas: [{stream, matrix}].
+// matrix leva a caixa da aparência (BBox, transformada pela Matrix dela) até o retângulo da anotação (Rect).
+// fill: campos com valor (opção fill do copyPages), pelo número do widget: a aparência nova (stream) ou o estado
+// escolhido (state), no lugar do /AP /N e do /AS guardados no arquivo.
+export function flattenAnnotations(doc, page, fill) {
+  const annots = doc.resolve(page.node.get('Annots'));
+  if (!Array.isArray(annots)) return [];
+  const out = [];
+  for (const ref of annots.slice(0, 2000)) {
+    const annot = doc.resolve(ref);
+    if (!(annot instanceof PdfDict)) continue;
+    const flags = doc.resolve(annot.get('F')) ?? 0;
+    const subtype = doc.resolve(annot.get('Subtype'));
+    if (flags & (2 | 32) || isName(subtype, 'Popup') || isName(subtype, 'Link')) continue; // oculta, sem exibição, ou só clique
+    if (doc.layers?.isHidden(annot.get('OC'))) continue; // numa camada oculta
+    const chosen = ref instanceof PdfRef ? fill?.get(ref.num) : undefined;
+    let appearance = chosen?.stream ?? doc.resolve(doc.resolve(annot.get('AP'))?.get?.('N'));
+    if (appearance instanceof PdfDict) { // um estado por valor (caixa de seleção marcada ou não)
+      const state = typeof chosen?.state === 'string' ? new PdfName(chosen.state) : doc.resolve(annot.get('AS'));
+      appearance = state instanceof PdfName ? doc.resolve(appearance.get(state.value)) : null;
+    }
+    if (!(appearance instanceof PdfStream)) continue;
+    appearance = doc.layers?.streams.get(appearance) ?? appearance; // sem o que estiver em camadas ocultas
+    const rect = doc.box(annot.get('Rect'));
+    const bbox = doc.box(appearance.dict.get('BBox'));
+    if (!rect || !bbox) continue;
+    const m = doc.resolve(appearance.dict.get('Matrix'));
+    const [a, b, c, d, e, f] = Array.isArray(m) && m.length === 6 && m.every((v) => typeof v === 'number') ? m : [1, 0, 0, 1, 0, 0];
+    const corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[0], bbox[3]], [bbox[2], bbox[3]]]
+      .map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
+    const xs = corners.map(([x]) => x);
+    const ys = corners.map(([, y]) => y);
+    const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    if (box[2] - box[0] <= 0 || box[3] - box[1] <= 0) continue;
+    const sx = (rect[2] - rect[0]) / (box[2] - box[0]);
+    const sy = (rect[3] - rect[1]) / (box[3] - box[1]);
+    // Aparência sem /Subtype /Form não pode ser desenhada com Do: completa o dicionário.
+    const dict = new PdfDict(appearance.dict);
+    dict.set('Type', new PdfName('XObject'));
+    dict.set('Subtype', new PdfName('Form'));
+    out.push({ stream: new PdfStream(dict, appearance.data), matrix: [sx, 0, 0, sy, rect[0] - box[0] * sx, rect[1] - box[1] * sy] });
+  }
+  return out;
 }
 
 // Todos os desenhos das anotações da página que a cópia pode pôr nela: os estados todos (a caixa pode ser marcada no app).
@@ -431,7 +629,7 @@ function annotationForms(doc, page) {
   return out;
 }
 
-function pageContents(doc, index) {
+export function pageContents(doc, index) {
   const own = doc.layers?.contents.get(index); // refeito sem as camadas ocultas
   if (own) return [own];
   const value = doc.pages[index].node.get('Contents');
@@ -439,16 +637,61 @@ function pageContents(doc, index) {
   return (Array.isArray(list) ? list : [value]).map((item) => doc.resolve(item)).filter((item) => item instanceof PdfStream);
 }
 
+// Conteúdos já lidos, pelos bytes: a conferência não descompacta nem lê de novo o que a cópia levou igual.
+class Texts {
+  constructor() { this.sizes = new Map(); }
+
+  find(data, kind) {
+    return this.sizes.get(data.length)?.find((each) => each.kind === kind && sameBytes(each.data, data))?.names ?? null;
+  }
+
+  add(data, kind, names) {
+    if (!this.sizes.has(data.length)) this.sizes.set(data.length, []);
+    const list = this.sizes.get(data.length);
+    if (list.length < 1000) list.push({ data, kind, names });
+  }
+}
+
+export function sameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// Como o conteúdo está gravado; null se não é um dos jeitos comuns.
+function textKind(doc, { dict }) {
+  const filter = doc.resolve(dict.get('Filter')) ?? null;
+  if (doc.resolve(dict.get('DecodeParms')) != null || dict.has('F') || (filter && !(filter instanceof PdfName))) return null;
+  return filter?.value ?? '';
+}
+
 /**
  * Lê o conteúdo das páginas e de tudo o que elas chamam. Deixa em doc.usage os nomes de cada conteúdo, e em
  * doc.unreadable as páginas que não dá para ler com segurança (posições a partir de 0).
  */
 export async function prepareUsage(doc) {
-  const budget = { left: MAX_DECODED };
-  const usage = { pages: [], streams: new Map() }; // streams: bytes do conteúdo → nomes, ou null se não deu para ler
+  const { maxDecoded = MAX_DECODED, maxContents = MAX_CONTENTS } = doc.limits;
+  const budget = { left: maxDecoded };
+  // streams: bytes do conteúdo → nomes, ou null se não deu para ler; drawn: por página, os streams que ela desenha
+  const usage = { pages: [], streams: new Map(), drawn: [], texts: new Texts() };
+  const breathe = breather();
   doc.usage = usage;
   doc.unreadable = new Set();
   const read = async (streams) => {
+    // Os mesmos bytes já lidos: neste PDF ou, na conferência, no PDF de origem.
+    const [stream] = streams;
+    const kind = streams.length === 1 ? textKind(doc, stream) : null;
+    if (kind !== null) {
+      for (const texts of [usage.texts, ...(doc.limits.known ?? [])]) {
+        const names = texts.find(stream.data, kind);
+        if (names) return names;
+      }
+    }
+    const names = await readNew(streams);
+    if (names && kind !== null) usage.texts.add(stream.data, kind, names);
+    return names;
+  };
+  const readNew = async (streams) => {
     try {
       const parts = [];
       for (const stream of streams) parts.push(await decodeContent(doc, stream, budget), Uint8Array.of(10));
@@ -458,24 +701,67 @@ export async function prepareUsage(doc) {
       throw err;
     }
   };
-  const { queue, form, use, step } = walker(doc, { role() {}, use() {}, failed() {} });
+  const { queue, form, use, step, startPage } = walker(doc, { role() {}, use() {}, failed() {} });
   for (const [index, page] of doc.pages.entries()) {
+    await breathe();
     const names = await read(pageContents(doc, index));
     usage.pages.push(names);
+    startPage(page.attrs.Resources);
     if (names) use(names, page.attrs.Resources);
     for (const stream of annotationForms(doc, page)) form(stream, page.attrs.Resources);
     while (queue.length) {
       const [original, resources] = queue.pop();
       const stream = current(doc, original);
       if (!usage.streams.has(stream.data)) {
-        usage.streams.set(stream.data, usage.streams.size < MAX_CONTENTS ? await read([stream]) : null);
+        usage.streams.set(stream.data, usage.streams.size < maxContents ? await read([stream]) : null);
       }
       step(original, resources, usage.streams.get(stream.data));
     }
   }
-  doc.pages.forEach((_, index) => {
-    if (!pageMarks(doc, [index], { forms: annotationForms(doc, doc.pages[index]) })) doc.unreadable.add(index);
-  });
+  for (const index of doc.pages.keys()) {
+    await breathe();
+    const marks = pageMarks(doc, [index], { forms: annotationForms(doc, doc.pages[index]) });
+    if (!marks) doc.unreadable.add(index);
+    usage.drawn.push(marks && [...marks.roles].filter(([value, role]) => value instanceof PdfStream && DRAWN.has(role) && !marks.glyphs.has(value))
+      .map(([value]) => value));
+  }
+}
+
+// Os papéis de um stream que carrega o que se vê. As letras das fontes Type3 ficam de fora, como as das outras fontes.
+const DRAWN = new Set(['content', 'form', 'image', 'tiling', 'shading']);
+
+/** Devolve o controle à tela de vez em quando: um PDF grande leva segundos para ser lido. */
+export function breather(every = 40) {
+  let last = performance.now();
+  return () => {
+    if (performance.now() - last < every) return undefined;
+    return new Promise((resolve) => { setTimeout(() => { last = performance.now(); resolve(); }, 0); });
+  };
+}
+
+// O papel de um objeto que já tinha um: null se os dois não podem ser o mesmo objeto. O conteúdo da página pode ser também
+// um formulário, e um dicionário vazio serve para tudo (há programa que grava os objetos iguais uma vez só).
+function bothRoles(value, before, role) {
+  if (!before || before === role) return role;
+  if ((before === 'form' && role === 'content') || (before === 'content' && role === 'form')) return 'form';
+  return value instanceof PdfDict && !value.size ? role : null;
+}
+
+/**
+ * As páginas que não podem ir juntas na mesma cópia, porque dividem um objeto que cada uma usa de um jeito.
+ * @returns {Set<number>} vazio, quase sempre
+ */
+export function conflicting(doc, indices) {
+  const out = new Set();
+  if (!doc.usage || pageMarks(doc, indices)) return out;
+  const roles = new Map();
+  for (const index of indices) {
+    const marks = pageMarks(doc, [index]);
+    const own = marks && [...marks.roles].map(([value, role]) => [value, bothRoles(value, roles.get(value), role)]);
+    if (!own || own.some(([, role]) => !role)) out.add(index);
+    else for (const [value, role] of own) roles.set(value, role);
+  }
+  return out;
 }
 
 /**
@@ -488,14 +774,14 @@ export async function prepareUsage(doc) {
  * @returns {{roles: Map<object, string>, names: Map<PdfDict, Set<string>>} | null} null se alguma parte não dá para ler
  */
 export function pageMarks(doc, indices, { appearances, resources, forms = [] } = {}) {
-  const marks = { roles: new Map(), names: new Map() };
+  const marks = { roles: new Map(), names: new Map(), glyphs: new Set() };
   let ok = true;
-  const { queue, form, use, step } = walker(doc, {
-    role(value, role) {
-      const before = marks.roles.get(value);
-      if (before === 'form' && role === 'content') role = 'form'; // o conteúdo da página é também um formulário
-      if (before && before !== role && !(before === 'content' && role === 'form')) ok = false; // o mesmo objeto com dois papéis
-      marks.roles.set(value, role);
+  const { queue, form, use, step, startPage } = walker(doc, {
+    role(value, role, glyph = false) {
+      const both = bothRoles(value, marks.roles.get(value), role);
+      if (!both) ok = false; // o mesmo objeto com dois papéis
+      marks.roles.set(value, both ?? role);
+      if (glyph) marks.glyphs.add(value);
       if (role === 'names' && !marks.names.has(value)) marks.names.set(value, new Set());
     },
     use: (map, name) => marks.names.get(map).add(name),
@@ -511,20 +797,26 @@ export function pageMarks(doc, indices, { appearances, resources, forms = [] } =
       throw err;
     }
   };
+  const drain = () => {
+    while (queue.length && ok) {
+      const [stream, list] = queue.pop();
+      step(stream, list, read(current(doc, stream)));
+    }
+  };
   for (const index of indices) {
     const page = doc.pages[index];
     for (const stream of pageContents(doc, index)) if (!marks.roles.has(stream)) marks.roles.set(stream, 'content');
     const list = resources?.has(index) ? resources.get(index) : page.attrs.Resources;
+    startPage(list);
     if (doc.usage.pages[index]) use(doc.usage.pages[index], list);
     else ok = false;
     const drawn = appearances?.get(index) ?? flattenAnnotations(doc, page);
     for (const { stream } of drawn) form(stream, list);
+    drain();
   }
+  startPage(null);
   for (const stream of forms) form(stream, null);
-  while (queue.length && ok) {
-    const [stream, list] = queue.pop();
-    step(stream, list, read(current(doc, stream)));
-  }
+  drain();
   return ok ? marks : null;
 }
 
@@ -612,6 +904,7 @@ function reach(doc, roots, entries, stray = () => false) {
 
 /** Streams que as páginas usam (conteúdo, fontes, imagens, formulários), pelo número do objeto (pdf-compress.js). */
 export function usedStreams(doc, indices) {
+  if (!doc.usage) return []; // aberto pela versão anterior, numa aba que ficou aberta
   const readable = indices.filter((index) => !doc.unreadable.has(index));
   const marks = pageMarks(doc, readable);
   if (!marks) return [];

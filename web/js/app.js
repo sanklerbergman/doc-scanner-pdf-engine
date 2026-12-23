@@ -1401,7 +1401,7 @@ async function suggestFileName() {
 // texto e sem tarja, pelo PDF.js. Foto sem OCR: nenhum.
 async function textForName(page) {
   if (isDocument(page)) return documentText(page.layout, page.redactions?.length ? toUnrotated(page.redactions, page.rotation) : []);
-  if (page.ocr?.key === ocrKey(page) && page.ocr.words?.length) return plainText(page.ocr.words);
+  if (page.ocr?.key === ocrKey(page) && !page.ocr.hasText && page.ocr.words?.length) return plainText(page.ocr.words);
   if (page.kind !== 'pdf' || page.redactions?.length) return '';
   const tools = await loadPdfTools();
   const { items, width, height } = await tools.pdfPageTextItems(page.doc, page.index);
@@ -1556,11 +1556,26 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   const size = els.pageSize.value;
 
   const list = [...state.pages]; // retrato da lista: o PDF sai igual ao que estava na tela
+  // Páginas de PDF que só podem sair como imagem num dos arquivos, pelo que dividem com as que ficaram de fora ou
+  // foram tarjadas (pdf-view.js). Vêm antes do OCR: ele precisa ler essas também.
+  let drawnIn;
+  try {
+    drawnIn = await pagesDrawnIn(groups, list);
+  } catch (err) {
+    signer?.discard();
+    setBusy(false);
+    console.error(err);
+    announce(t('Algo deu errado ao gerar o PDF: {message}', { message: err.message }), 'error');
+    focusPinned(signer ? els.sign : els.generate);
+    return;
+  }
+  const alsoDrawn = new Set(drawnIn.flatMap((each) => [...each]).map((i) => list[i]));
   // OCR: nas fotos e nas páginas de PDF (as que já têm texto são puladas), e só nas que ainda não foram lidas com o
   // recorte, o filtro, a rotação e as tarjas de agora (ocrKey).
   const readable = (page) => isPhoto(page) || page.kind === 'pdf';
   const useOcr = els.ocr.checked && list.some(readable);
-  const toRead = useOcr ? list.filter((page) => readable(page) && page.ocr?.key !== ocrKey(page)) : [];
+  const toRead = useOcr ? list.filter((page) => readable(page)
+    && (page.ocr?.key !== ocrKey(page) || (alsoDrawn.has(page) && page.ocr.hasText && !page.ocr.words.length))) : [];
   const workers = toRead.length ? ocrWorkers(navigator, toRead.length) : 1; // dois só onde sobra memória
   let ocr = null; // motor do OCR, encerrado no fim
   let starting = null; // o motor ligando
@@ -1658,9 +1673,9 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         if (toRead.includes(page)) {
           if (single) await free();
           const key = ocrKey(page);
-          const scan = await readPdfPage(turn, page);
-          if (scan.hasText) page.ocr = { key, words: [], hasText: true };
-          else track(scan.words, (words) => { page.ocr = { key, words, hasText: false }; });
+          const scan = await readPdfPage(turn, page, alsoDrawn.has(page));
+          if (!scan.words) page.ocr = { key, words: [], hasText: true };
+          else track(scan.words, (words) => { page.ocr = { key, words, hasText: scan.hasText }; });
           stopIfCancelled();
         }
         // Com tarja, a página vira imagem (com os pixels sob a tarja pintados); sem, é copiada mais abaixo, junto
@@ -1711,13 +1726,23 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), ...layout });
       canvas.width = canvas.height = 0; // devolve a memória do canvas na hora
     }
+    // As que viram imagem só em algum dos arquivos: a mesma imagem serve para todos eles.
+    const drawn = new Map(); // posição na lista → página montada
+    for (const page of alsoDrawn) {
+      stopIfCancelled();
+      if (single) await free();
+      drawn.set(list.indexOf(page), await rasterizePdfPage(page, quality));
+    }
     // As últimas leituras; depois, as palavras entram nas páginas que viraram imagem (fotos e páginas de PDF tarjadas).
     await Promise.all(reading);
     if (useOcr) {
       list.forEach((page, i) => {
-        if (pages[i]?.jpeg && page.ocr?.words.length) pages[i].ocr = page.ocr.words;
+        const built = pages[i] ?? drawn.get(i);
+        if (built?.jpeg && page.ocr?.words.length) built.ocr = page.ocr.words;
       });
     }
+    // A página já montada que vai num arquivo, ou null quando ela é copiada do PDF de origem.
+    const builtIn = (g, i) => pages[i] ?? (drawnIn[g].has(i) ? drawn.get(i) : null);
     // O motor do OCR ocupa centenas de MB: sai da memória assim que as páginas terminam.
     ocr?.terminate();
     ocr = null;
@@ -1742,7 +1767,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     // Fontes embutidas: com PDF/A, toda fonte usada (Word, edições, carimbo); fora do PDF/A, só as fontes extras das
     // edições (Carlito, Caladea e Caveat), inclusive nas páginas copiadas de outro PDF.
     let fonts = null;
-    const fontPages = groups.flatMap((group, g) => group.map((i, p) => pages[i] && withEdits(pages[i], list[i], editsIn(g, p))))
+    const fontPages = groups.flatMap((group, g) => group.map((i, p) => builtIn(g, i) && withEdits(builtIn(g, i), list[i], editsIn(g, p))))
       .filter(Boolean);
     // Imagem das edições que uma tarja pega só em parte: essa parte sai dos pixels antes de montar (edit-image.js, já
     // carregado pelo editor quando há imagem).
@@ -1752,7 +1777,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     }
     const extraChars = new Map(signer && stamp ? stampCharacters(signer.name) : []);
     groups.forEach((group, g) => group.forEach((i, p) => {
-      if (pages[i]) return; // já entra por fontPages
+      if (builtIn(g, i)) return; // já entra por fontPages
       for (const [font, text] of editCharacters(editsIn(g, p))) {
         if (isExtraFont(font)) extraChars.set(font, (extraChars.get(font) ?? '') + text);
       }
@@ -1794,9 +1819,9 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     const replacements = new Map();
     if (level !== 'none') {
       const used = new Map();
-      for (const i of new Set(groups.flat())) {
+      for (const i of new Set(groups.flatMap((group, g) => group.filter((each) => !builtIn(g, each))))) {
         const page = list[i];
-        if (page.kind !== 'pdf' || pages[i]) continue;
+        if (page.kind !== 'pdf') continue;
         if (!used.has(page.doc)) used.set(page.doc, new Set());
         used.get(page.doc).add(page.index);
       }
@@ -1817,7 +1842,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       const wanted = new Map();
       for (const i of group) {
         const page = list[i];
-        if (page.kind !== 'pdf' || pages[i]) continue;
+        if (page.kind !== 'pdf' || builtIn(g, i)) continue;
         if (!wanted.has(page.doc)) wanted.set(page.doc, []);
         wanted.get(page.doc).push(page.index);
       }
@@ -1826,7 +1851,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       group.forEach((i, p) => {
         const page = list[i];
         const edits = editsIn(g, p);
-        if (page.kind !== 'pdf' || pages[i] || !edits.length) return;
+        if (page.kind !== 'pdf' || builtIn(g, i) || !edits.length) return;
         if (!editedCopies.has(page.doc)) editedCopies.set(page.doc, new Map());
         editedCopies.get(page.doc).set(page.index, { edits, rotation: page.rotation });
       });
@@ -1840,7 +1865,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         })]));
         return group.map((i, p) => {
           const page = list[i];
-          if (pages[i]) return withEdits(pages[i], page, editsIn(g, p));
+          if (builtIn(g, i)) return withEdits(builtIn(g, i), page, editsIn(g, p));
           const source = copies.get(page.doc);
           return { copy: { source, page: source.pages.get(page.index) }, rotation: page.rotation };
         });
@@ -1849,6 +1874,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       let chosen = pagesOf(false);
       let bytes = buildPdf(chosen, { pdfa, fonts });
       let before = null;
+      let compressed = false;
       if (wanted.size && replacements.size) {
         const smallPages = pagesOf(true);
         const small = buildPdf(smallPages, { pdfa, fonts });
@@ -1856,6 +1882,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
           before = bytes.length;
           bytes = small;
           chosen = smallPages;
+          compressed = true;
         } else {
           notSmaller++;
         }
@@ -1871,7 +1898,12 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         announce(groups.length === 1 ? t('Protegendo o PDF com a senha…') : t('Protegendo o PDF {n} de {total} com a senha…', { n: g + 1, total: groups.length }));
         bytes = (await crypt.protectPdf(bytes, password)).bytes;
       }
-      await checkContents(bytes, password);
+      await checkContents(bytes, password, [...wanted.keys()].map((doc) => ({
+        doc,
+        pages: group.flatMap((i, p) => (list[i].doc === doc && !builtIn(g, i) ? [p] : [])),
+        hidden: hiddenPages(doc, group, list),
+        versions: compressed ? [...replacements.get(doc) ?? []].map(([num, { data }]) => [data, doc.object(num).data]) : [],
+      })));
       const name = groups.length === 1 ? `${base}.pdf` : groupFileName(base, group, list.length);
       files.push({ file: new File([bytes], name, { type: 'application/pdf' }), before });
     }
@@ -1884,10 +1916,11 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       ? t('Comprimir não diminuiu este PDF (o tamanho está no texto e nas fontes, ou as imagens já eram leves): ficou sem recomprimir.')
       : plural(notSmaller, 'Um arquivo não diminuiu com a compressão e ficou sem recomprimir.', '{n} arquivos não diminuíram com a compressão e ficaram sem recomprimir.');
     // Páginas lidas pelo OCR: as fotos e as de PDF que não tinham texto (as escaneadas).
-    const scanned = list.filter((page) => isPhoto(page) || (page.kind === 'pdf' && !page.ocr?.hasText));
+    const asBefore = (page) => page.kind === 'pdf' && page.ocr?.hasText && !alsoDrawn.has(page);
+    const scanned = list.filter((page) => isPhoto(page) || (page.kind === 'pdf' && !asBefore(page)));
     const photos = scanned.every(isPhoto);
     const blank = useOcr ? scanned.filter((page) => !page.ocr?.words.length).length : 0;
-    const withText = useOcr ? list.filter((page) => page.kind === 'pdf' && page.ocr?.hasText).length : 0;
+    const withText = useOcr ? list.filter(asBefore).length : 0;
     // Confiança baixa (ocr.js): o Tesseract deu nota baixa a boa parte do texto da página. Numeradas como na lista.
     // O módulo do OCR já está carregado (foi ele que leu as palavras); se falhar, a mensagem só sai sem o aviso.
     const { lowConfidence } = useOcr && scanned.some((page) => page.ocr?.words.length) ? await loadOcr().catch(() => ({})) : {};
@@ -1906,13 +1939,16 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     const hadText = !withText ? '' : plural(withText, 'Uma página de PDF já tinha texto e ficou como estava.', '{n} páginas de PDF já tinham texto e ficaram como estavam.');
     const locked = !password ? '' : plural(files.length, 'Ele só abre com a senha que você escolheu.', 'Eles só abrem com a senha que você escolheu.');
     const redacted = list.filter((page) => page.redactions?.length);
-    const rasterized = list.map((page, i) => (pdfAsImage(page) ? i + 1 : 0)).filter(Boolean);
+    const rasterized = list.map((page, i) => (pdfAsImage(page) || drawn.has(i) ? i + 1 : 0)).filter(Boolean);
+    const hides = rasterized.some((n) => list[n - 1].redactions?.length);
     // Com o OCR, a página tarjada que virou imagem ganha o texto reconhecido (sem o que estava sob as tarjas).
     const pagesText = rasterized.join(', ');
     const asImage = !rasterized.length ? '' : rasterized.length === 1
-      ? (useOcr ? t('A página {pages}, de PDF, saiu como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
+      ? (useOcr ? (hides ? t('A página {pages}, de PDF, saiu como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
+        : t('A página {pages}, de PDF, saiu como imagem: o texto vem do OCR.', { pages: pagesText }))
         : t('A página {pages}, de PDF, saiu como imagem: o texto dela não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }))
-      : (useOcr ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
+      : (useOcr ? (hides ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
+        : t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR.', { pages: pagesText }))
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }));
     // O que o app ainda não garante (#54): a nota, e o carimbo que fica de fora.
     const pending = pendingNotes(list, groups, extras);
@@ -1991,21 +2027,24 @@ const fontError = (pdfa = true) => Object.assign(new Error(pdfa
 // @returns {Promise<{words: object[], hasText: boolean}>} words: medidas na página como aparece no app
 async function recognizePdfPage(engine, page) {
   const scan = await readPdfPage(engine, page);
-  return scan.hasText ? { words: [], hasText: true } : { words: await scan.words, hasText: false };
+  return { words: scan.words ? await scan.words : [], hasText: scan.hasText };
 }
 
 // O mesmo, sem esperar a leitura: volta assim que o OCR copiou os pixels, com a leitura em andamento.
 // @param {(page: object) => Promise<object>} engine devolve o motor do OCR quando é a vez da página
-// @returns {Promise<{hasText: true} | {hasText: false, words: Promise<object[]>}>}
-async function readPdfPage(engine, page) {
+// always: lê também a página que já tem texto, porque ela vai sair como imagem num dos arquivos.
+// @returns {Promise<{hasText: boolean, words?: Promise<object[]>}>} sem words: a página já tem texto, e não foi lida
+async function readPdfPage(engine, page, always = false) {
   const tools = await loadPdfTools();
   const number = state.pages.indexOf(page) + 1;
   const redacted = !!page.redactions?.length;
+  let hasText = false;
   if (!pdfAsImage(page)) {
     const { items } = await tools.pdfPageTextItems(page.doc, page.index).catch(() => {
       throw pdfPageError(t('Não deu para ler a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.', { n: number, name: page.name }));
     });
-    if (items.length) return { hasText: true };
+    hasText = items.length > 0;
+    if (hasText && !always) return { hasText };
   }
   const { canvas, real } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
     maxSide: OCR_SIDE, rotation: page.rotation, number: page.number,
@@ -2019,7 +2058,7 @@ async function readPdfPage(engine, page) {
     const words = reader.recognize(canvas, { dpi: canvas.width / (width / 72) })
       .then((list) => (redacted ? filterWords(list, page.redactions) : list));
     words.catch(() => {}); // a falha aparece para quem espera a leitura
-    return { hasText: false, words };
+    return { hasText, words };
   } finally {
     canvas.width = canvas.height = 0;
   }
@@ -2028,7 +2067,7 @@ async function readPdfPage(engine, page) {
 // Palavras do OCR das páginas escaneadas de um PDF da lista (sem as que viram imagem), por página, com
 // o giro do app em que foram lidas.
 function scannedWords(list, doc) {
-  return new Map(list.filter((page) => page.kind === 'pdf' && page.doc === doc && !pdfAsImage(page) && page.ocr?.words.length)
+  return new Map(list.filter((page) => page.kind === 'pdf' && page.doc === doc && !pdfAsImage(page) && !page.ocr?.hasText && page.ocr?.words.length)
     .map((page) => [page.index, { words: page.ocr.words, rotation: page.rotation }]));
 }
 
@@ -2112,20 +2151,53 @@ async function checkRedactions(bytes, sources, built, file, files) {
 
 /**
  * Conferência do arquivo pronto, já assinado ou com senha: tudo o que está nele é usado por alguma página (ou é o que o
- * próprio app põe). Vale para todo PDF que o app monta.
+ * próprio app põe), e nenhuma leva, das páginas de origem que ficaram de fora, mais do que mostra. Vale para todo PDF
+ * que o app monta.
+ * @param {Array<object>} sources por PDF de origem, as páginas copiadas dele e as escondidas (hiddenLeft, em pdf-view.js)
  */
-async function checkContents(bytes, password) {
-  let left;
+async function checkContents(bytes, password, sources) {
+  let tools;
   try {
-    const { openPdf, unusedObjects } = await import('./pdf-usage.js');
-    left = unusedObjects(await openPdf(bytes, { password: password || null }));
+    tools = { ...await import('./pdf-usage.js'), ...(sources.length ? await import('./pdf-view.js') : {}) };
   } catch (err) {
     console.error(err);
     throw redactionError(t('Não deu para conferir o PDF pronto. Confira a conexão e tente de novo: o PDF não foi gerado.'));
   }
+  let left;
+  try {
+    const result = await tools.openPdf(bytes, { ...tools.OWN_LIMITS, password: password || null, known: sources.map(({ doc }) => doc.usage?.texts).filter(Boolean) });
+    left = tools.unusedObjects(result);
+    if (!left.length && sources.length) left = await tools.hiddenLeft(result, sources);
+  } catch (err) {
+    console.error(err);
+    throw redactionError(t('Não deu para conferir o PDF pronto: ele não foi gerado. Se forem muitas páginas, tente gerar em partes.'));
+  }
   if (!left.length) return;
   console.error('Sem uso no PDF:', left);
   throw redactionError(t('A conferência achou no arquivo algo que nenhuma página mostra: o PDF não foi gerado. Avise a gente, por favor.'));
+}
+
+// As páginas de um PDF de origem que ficam fora de um arquivo, ou que vão com algo escondido.
+function hiddenPages(doc, group, list) {
+  const shown = new Set(group.map((i) => list[i]).filter((page) => page.doc === doc && !page.redactions?.length).map((page) => page.index));
+  return [...doc.pages.keys()].filter((index) => !shown.has(index));
+}
+
+// Por arquivo, as posições da lista com páginas de PDF que nele saem como imagem, além das que sempre saem (pdfAsImage).
+async function pagesDrawnIn(groups, list) {
+  const out = [];
+  for (const group of groups) {
+    const drawn = new Set();
+    out.push(drawn);
+    for (const doc of new Set(group.map((i) => list[i]).filter((page) => page.kind === 'pdf').map((page) => page.doc))) {
+      const copied = group.filter((i) => list[i].doc === doc && !pdfAsImage(list[i]));
+      if (!copied.length || !doc.usage) continue;
+      const { pagesToDraw } = await import('./pdf-view.js');
+      const indices = await pagesToDraw(doc, copied.map((i) => list[i].index), hiddenPages(doc, group, list));
+      for (const i of copied) if (indices.has(list[i].index)) drawn.add(i);
+    }
+  }
+  return out;
 }
 
 // "1,2 MB" ou, quando comprimiu, "1,2 MB (antes 4,8 MB, −75%)".

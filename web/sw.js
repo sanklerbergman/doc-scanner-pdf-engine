@@ -34,6 +34,7 @@ const APP_FILES = [
   './js/pdf-reader.js',
   './js/pdf-layers.js',
   './js/pdf-usage.js',
+  './js/pdf-view.js',
   './js/pdf-open.js',
   './js/pdf-render.js',
   './js/pdf-compress.js',

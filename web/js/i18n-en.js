@@ -363,8 +363,10 @@ export default {
   '{n} páginas de PDF já tinham texto e ficaram como estavam.': '{n} PDF pages already had text and were left as they were.',
   'Ele só abre com a senha que você escolheu.': 'It only opens with the password you chose.',
   'Eles só abrem com a senha que você escolheu.': 'They only open with the password you chose.',
+  'A página {pages}, de PDF, saiu como imagem: o texto vem do OCR.': 'Page {pages}, from a PDF, came out as an image: its text comes from OCR.',
   'A página {pages}, de PDF, saiu como imagem: o texto vem do OCR, sem o que estava sob as tarjas.': 'Page {pages}, from a PDF, came out as an image: its text comes from OCR, without what was under the redactions.',
   'A página {pages}, de PDF, saiu como imagem: o texto dela não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.': 'Page {pages}, from a PDF, came out as an image: its text is not selectable. To keep it searchable, turn on "Searchable text (OCR)" in the settings and create the PDF again.',
+  'As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR.': 'Pages {pages}, from a PDF, came out as images: their text comes from OCR.',
   'As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.': 'Pages {pages}, from a PDF, came out as images: their text comes from OCR, without what was under the redactions.',
   'As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.': 'Pages {pages}, from a PDF, came out as images: their text is not selectable. To keep it searchable, turn on "Searchable text (OCR)" in the settings and create the PDF again.',
   'Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.':
@@ -378,6 +380,7 @@ export default {
   'Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}) to redact it: the PDF was not created.',
   'Não deu para desenhar a página {n} (do PDF {name}), que só pode sair como imagem: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}), which can only go out as an image: the PDF was not created.',
   'Não deu para separar o que cada página deste PDF usa.': 'Couldn\'t tell what each page of this PDF uses.',
+  'Não deu para conferir o PDF pronto: ele não foi gerado. Se forem muitas páginas, tente gerar em partes.': 'Couldn\'t check the finished PDF, so it was not created. If it has many pages, try creating it in parts.',
   'Não deu para conferir o PDF pronto. Confira a conexão e tente de novo: o PDF não foi gerado.': 'Couldn\'t check the finished PDF. Check your connection and try again: the PDF was not created.',
   'A conferência achou no arquivo algo que nenhuma página mostra: o PDF não foi gerado. Avise a gente, por favor.': 'The check found something in the file that no page shows: the PDF was not created. Please let us know.',
   'Conferindo as tarjas…': 'Checking the redactions…',

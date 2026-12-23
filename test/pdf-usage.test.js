@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { deflateSync, inflateSync } from 'node:zlib';
+import { constants, deflateSync, inflateRawSync, inflateSync } from 'node:zlib';
 import { openPdf, copyPages, PdfDict, PdfStream } from '../web/js/pdf-reader.js';
-import { contentNames, unusedObjects } from '../web/js/pdf-usage.js';
+import { contentNames, unusedObjects, inflateWhole, usedStreams, conflicting, OWN_LIMITS } from '../web/js/pdf-usage.js';
 import { readForm } from '../web/js/pdf-form.js';
 import { compressObjects } from '../web/js/pdf-compress.js';
 import { protectPdf } from '../web/js/pdf-crypt.js';
@@ -77,8 +77,10 @@ let signer = null;
 /**
  * Os PDFs como o app monta: as páginas tarjadas (covered) entram como imagem, e as outras são copiadas do PDF de origem.
  * @param {Array<Array<[object, number]>>} groups cada arquivo, com [documento, página a partir de 1]
+ * @param {{covered?: number[] | Record<number, object[]>}} [options] covered: as páginas que viram imagem, ou as tarjas de cada uma
  */
-async function generate(groups, { covered = [], format = 'normal', edits, ocr } = {}) {
+async function generate(groups, { covered: marks = [], format = 'normal', edits, ocr } = {}) {
+  const covered = Array.isArray(marks) ? marks : Object.keys(marks).map(Number);
   const files = [];
   for (const group of groups) {
     const copies = new Map();
@@ -89,7 +91,7 @@ async function generate(groups, { covered = [], format = 'normal', edits, ocr } 
       copies.set(doc, copyPages(doc, indices, { replace, edits, ocr }));
     }
     const pages = group.map(([doc, n]) => (covered.includes(n)
-      ? { jpeg: JPEG, ...layoutPage(16, 24, 'a4', 0) }
+      ? { jpeg: JPEG, ...layoutPage(16, 24, 'a4', 0), ...(marks[n]?.length ? { redactions: marks[n] } : {}) }
       : { copy: { source: copies.get(doc), page: copies.get(doc).pages.get(n - 1) } }));
     let bytes;
     const password = format.endsWith('com senha') ? PASSWORD : undefined;
@@ -130,23 +132,36 @@ test('a busca acha tudo na origem, usado ou não', async () => {
   assertOnly(lone, [1, 2, 3]);
 });
 
-// [exemplo, arquivos, páginas que viram imagem, o que cada arquivo pode ter]
+// Como o app guarda: a Tarja, o Substituir (texto escrito sobre a tarja) e o Trocar texto (com o tamanho e a letra).
+const AT = { x0: 0.1, y0: 0.35, x1: 0.6, y1: 0.4 };
+const ELSEWHERE = { x0: 0.3, y0: 0.7, x1: 0.9, y1: 0.8 };
+const COVER = { ...AT };
+const REPLACE = { ...AT, color: 'white', text: 'TEXTO-SUBSTITUIDO' };
+const SWAP = { ...AT, color: 'white', text: 'TEXTO-TROCADO', size: 0.02, family: 'serif' };
+
+// [exemplo, arquivos, as tarjas de cada página que vira imagem, o que cada arquivo pode ter, texto novo no primeiro]
 const EXAMPLES = [
-  ['Tarja na página 1, com as três no arquivo', [[1, 2, 3]], [1], [[2, 3]]],
-  ['Substituir na página 1, com as três no arquivo', [[1, 2, 3]], [1], [[2, 3]]],
-  ['Trocar texto na página 1, com as três no arquivo', [[1, 2, 3]], [1], [[2, 3]]],
-  ['página 2 removida', [[1, 3]], [], [[1, 3]]],
-  ['um PDF por página: o logotipo nos três', [[1], [2], [3]], [], [[1], [2], [3]]],
-  ['intervalos "1, 3"', [[1], [3]], [], [[1], [3]]],
-  ['Tarja na página 1 e um PDF por página', [[1], [2], [3]], [1], [[], [2], [3]]],
-  ['Tarja nas páginas 1 e 2, em lugares diferentes', [[1, 2, 3]], [1, 2], [[3]]],
+  ['Tarja na página 1, com as três no arquivo', [[1, 2, 3]], { 1: [COVER] }, [[2, 3]]],
+  ['Substituir na página 1, com as três no arquivo', [[1, 2, 3]], { 1: [REPLACE] }, [[2, 3]], ['TEXTO-SUBSTITUIDO']],
+  ['Trocar texto na página 1, com as três no arquivo', [[1, 2, 3]], { 1: [SWAP] }, [[2, 3]], ['TEXTO-TROCADO']],
+  ['página 2 removida', [[1, 3]], {}, [[1, 3]]],
+  ['um PDF por página: o logotipo nos três', [[1], [2], [3]], {}, [[1], [2], [3]]],
+  ['intervalos "1, 3"', [[1], [3]], {}, [[1], [3]]],
+  ['Tarja na página 1 e um PDF por página', [[1], [2], [3]], { 1: [COVER] }, [[], [2], [3]]],
+  ['Tarja nas páginas 1 e 2, em lugares diferentes', [[1, 2, 3]], { 1: [COVER], 2: [ELSEWHERE, { ...REPLACE, y0: 0.5, y1: 0.55, text: 'SO-NA-2' }] }, [[3]], ['SO-NA-2']],
 ];
-for (const [name, groups, covered, expected] of EXAMPLES) {
+// O texto que o app escreve vai em hexadecimal; cada tarja é um retângulo pintado na posição dela.
+const written = ({ text }) => [...text.matchAll(/<([0-9a-f]+)> Tj/gi)].map(([, hex]) => latin1(Buffer.from(hex, 'hex')));
+const painted = ({ text }) => [...text.matchAll(/([\d.]+ [\d.]+ [\d.]+ [\d.]+) re\s+f/g)].map(([, box]) => box);
+for (const [name, groups, covered, expected, fresh = []] of EXAMPLES) {
   test(`recursos divididos: ${name}`, async () => {
     for (const format of FORMATS) {
       const doc = await shared();
       const files = await generate(groups.map((group) => group.map((n) => [doc, n])), { covered, format });
       files.forEach((file, i) => assertOnly(file, expected[i], { logo: expected[i].length > 0, compressed: format === 'comprimido' }));
+      const words = written(files[0]).join(' ');
+      for (const text of fresh) assert.ok(words.includes(text), `${format}: ${text} em ${words}`);
+      if (Object.keys(covered).length === 2) assert.ok(new Set(painted(files[0])).size >= 2, `${format}: dois lugares na página 2`);
     }
   });
 }
@@ -294,6 +309,144 @@ test('conteúdo que o app não lê: a página fica marcada e não é copiada, so
   }
 });
 
+// ---------- Leitura igual à dos leitores de PDF ----------
+
+// O DecompressionStream do navegador: entrega em partes e, com um byte a mais ou o checksum errado, descarta o que falta.
+class BrowserStream {
+  constructor(format) {
+    const parts = [];
+    const { readable, writable } = new TransformStream({
+      transform(chunk) { parts.push(chunk); },
+      flush(controller) {
+        const raw = Buffer.concat(parts);
+        const inflate = format === 'deflate' ? inflateSync : inflateRawSync;
+        let result;
+        try {
+          result = inflate(raw, { info: true });
+        } catch {
+          result = { buffer: inflate(raw, { finishFlush: constants.Z_SYNC_FLUSH, info: false }).subarray(0, 65536), engine: null };
+        }
+        const whole = result.engine?.bytesWritten === raw.length;
+        const out = whole ? result.buffer : result.buffer.subarray(0, Math.floor((result.buffer.length - 1) / 65536) * 65536);
+        for (let i = 0; i < out.length; i += 65536) controller.enqueue(new Uint8Array(out.subarray(i, i + 65536)));
+        if (!whole) throw new TypeError('Junk found after end of compressed data.');
+      },
+    });
+    Object.assign(this, { readable, writable });
+  }
+}
+async function inBrowser(run) {
+  const original = globalThis.DecompressionStream;
+  globalThis.DecompressionStream = BrowserStream;
+  try {
+    return await run();
+  } finally {
+    globalThis.DecompressionStream = original;
+  }
+}
+
+test('conteúdo com um fim de linha a mais, checksum errado ou sem o bloco final é lido inteiro; cortado, é recusado', async () => {
+  const text = Buffer.from(Array.from({ length: 20000 }, (_, i) => `${(i * 7919) % 600} ${i % 800} m\n`).join(''));
+  const good = deflateSync(text);
+  const wrong = Buffer.from(good);
+  wrong[wrong.length - 1] ^= 255;
+  const flushed = deflateSync(text, { finishFlush: constants.Z_SYNC_FLUSH });
+  const cases = {
+    certo: good, 'com LF': Buffer.concat([good, Buffer.from('\n')]), 'com CRLF': Buffer.concat([good, Buffer.from('\r\n')]),
+    'checksum errado': wrong, 'sem checksum': good.subarray(0, -4), 'sem o bloco final': flushed,
+  };
+  await inBrowser(async () => {
+    for (const [name, data] of Object.entries(cases)) assert.ok(text.equals(Buffer.from(await inflateWhole(new Uint8Array(data), 1e8))), name);
+    await assert.rejects(inflateWhole(new Uint8Array(good.subarray(0, good.length >> 1)), 1e8));
+    // Na página: o bloco chamado no fim do conteúdo continua no arquivo; com o conteúdo cortado, ela vira imagem.
+    const long = Buffer.concat([deflateSync(Buffer.concat([text, Buffer.from('/A Do')])), Buffer.from('\n')]);
+    const open = (data) => page('<< /XObject << /A 5 0 R >> >>', '', { 4: { dict: '/Filter /FlateDecode', data: new Uint8Array(data) }, 5: block('NO-FIM') });
+    const doc = await open(long);
+    assert.equal(doc.unreadable.size, 0);
+    const copy = copyPages(doc, [0]);
+    assert.match(latin1(inflateSync(copy.objects.flat().filter((part) => part instanceof Uint8Array).find((part) => part.length < 200))), /NO-FIM/);
+    assert.deepEqual([...(await open(long.subarray(0, long.length >> 1))).unreadable], [0]);
+  });
+});
+
+test('nome que falta na lista do bloco (ou da letra Type3) é procurado na lista da página', async () => {
+  const objects = {
+    5: { dict: '/Type /XObject /Subtype /Form /BBox [0 0 99 99] /Resources << /ProcSet [/PDF] /XObject << /B 6 0 R >> >>', data: '/B Do /C Do BT /F1 9 Tf (x) Tj ET' },
+    6: block('USADO-do-bloco'), 7: block('USADO-da-pagina'), 8: block('SOBRA'),
+    9: '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 97 /LastChar 97 /Widths [9] /Encoding << /Differences [97 /a] >> /CharProcs << /a 10 0 R >> /Resources << /ProcSet [/PDF] >> >>',
+    10: { data: '9 0 d0 /D Do' }, 11: block('USADO-pela-letra'),
+  };
+  const doc = await page('<< /Font << /F1 30 0 R /T1 9 0 R /F9 31 0 R >> /XObject << /A 5 0 R /B 8 0 R /C 7 0 R /D 11 0 R /E 8 0 R >> >>', '/A Do BT /T1 9 Tf (a) Tj ET',
+    { ...objects, 31: '<< /Type /Font /Subtype /Type1 /BaseFont /SOBRA >>' });
+  for (const format of FORMATS) {
+    const [file] = await generate([[[doc, 1]]], { format });
+    for (const marker of ['USADO-do-bloco', 'USADO-da-pagina', 'USADO-pela-letra']) assert.ok(file.text.includes(marker), `${format}: ${marker}`);
+    assert.match(file.text, /Helvetica/);
+    assert.doesNotMatch(file.text, /SOBRA/);
+  }
+  // O mesmo bloco em duas páginas, cada uma com o nome na própria lista.
+  const two = await openPdf(makeRawPdf({
+    1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>',
+    3: '<< /Type /Page /Parent 2 0 R /Contents 12 0 R /Resources << /XObject << /A 5 0 R /C 7 0 R >> /Font << /F1 30 0 R >> >> >>',
+    4: '<< /Type /Page /Parent 2 0 R /Contents 12 0 R /Resources << /XObject << /A 5 0 R /C 11 0 R >> /Font << /F1 30 0 R >> >> >>',
+    ...objects, 12: { data: '/A Do' }, 30: FONT }).bytes);
+  const [both] = await generate([[[two, 1], [two, 2]]]);
+  assert.match(both.text, /USADO-da-pagina/);
+  assert.match(both.text, /USADO-pela-letra/);
+});
+
+test('objeto vazio usado de dois jeitos não atrapalha; com conflito de verdade entre páginas, só uma delas fica de fora', async () => {
+  const pages = (extra) => openPdf(makeRawPdf({
+    1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>',
+    3: '<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 30 0 R >> /XObject 10 0 R >> >>',
+    4: '<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources 10 0 R >>',
+    5: { data: 'BT /F1 9 Tf (UM) Tj ET' }, 6: { data: '0 0 9 9 re f %DOIS' }, 10: '<< >>', 30: FONT, ...extra }).bytes);
+  const doc = await pages({});
+  assert.equal(conflicting(doc, [0, 1]).size, 0);
+  const [file] = await generate([[[doc, 1], [doc, 2]]]);
+  assert.match(file.text, /UM[^]*DOIS/);
+  // Um padrão que a outra página usa como bloco: juntas não dá, e a segunda vira imagem.
+  const clash = await pages({
+    3: '<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /XObject << /X 7 0 R >> >> >>', 5: { data: '/X Do' },
+    4: '<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Pattern << /P 7 0 R >> >> >>', 6: { data: '/Pattern cs /P scn 0 0 9 9 re f' },
+    7: { dict: '/Type /XObject /Subtype /Form /PatternType 1 /PaintType 1 /TilingType 1 /XStep 9 /YStep 9 /BBox [0 0 9 9] /Resources << >>', data: '0 0 5 5 re f' },
+  });
+  assert.equal(clash.unreadable.size, 0);
+  assert.deepEqual([...conflicting(clash, [0, 1])], [1]);
+  await generate([[[clash, 1], [clash, 2]]], { covered: [2] });
+});
+
+test('conferência de um PDF do app: sem o limite de páginas dos arquivos de fora', async () => {
+  const count = 5200;
+  const objects = { 1: '<< /Type /Catalog /Pages 2 0 R >>', 3: { data: '0 0 5 5 re f' },
+    2: `<< /Type /Pages /Count ${count} /Kids [${Array.from({ length: count }, (_, i) => `${i + 10} 0 R`).join(' ')}] >>` };
+  for (let i = 0; i < count; i++) objects[i + 10] = '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 3 0 R >>';
+  const { bytes } = makeRawPdf(objects);
+  await assert.rejects(openPdf(bytes), /5000/);
+  assert.deepEqual(unusedObjects(await openPdf(bytes, OWN_LIMITS)), []);
+  const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
+  assert.match(app, /openPdf\(bytes, \{ \.\.\.tools\.OWN_LIMITS/);
+});
+
+test('aba aberta antes da atualização: o módulo novo não pede ao leitor antigo o que ele não tem', async () => {
+  // O que o pdf-reader.js e o inflate.js da 5.13.1 exportavam: a aba pode ter um deles na memória.
+  const before = {
+    './pdf-reader.js': ['PdfError', 'PDF_LIMITS', 'PdfName', 'PdfRef', 'PdfString', 'PdfStream', 'PdfDict', 'Keyword', 'isName', 'textString', 'Parser',
+      'unpredict', 'openPdf', 'DROPPED_KEYS', 'NAME_MAPS', 'keptEntries', 'formatNumber', 'formatName', 'formatString', 'copyPages'],
+    './inflate.js': ['inflate', 'InflateError'],
+  };
+  const source = readFileSync(new URL('../web/js/pdf-usage.js', import.meta.url), 'utf8');
+  for (const [, names, from] of source.matchAll(/^(?:import|export) \{([^}]+)\} from '([^']+)'/gm)) {
+    for (const name of names.split(',').map((each) => each.trim())) assert.ok(before[from]?.includes(name), `${name}, de ${from}`);
+  }
+  // Um documento aberto pelo leitor antigo não tem a leitura do uso: a compressão só não acha o que diminuir.
+  const doc = await shared();
+  delete doc.usage;
+  delete doc.unreadable;
+  assert.deepEqual(usedStreams(doc, [0]), []);
+  assert.equal(conflicting(doc, [0, 1]).size, 0);
+});
+
 test('nomes que um conteúdo chama: comentários, textos, listas e imagem embutida não confundem', () => {
   const names = (text) => Object.fromEntries(Object.entries(contentNames(Buffer.from(text, 'latin1'))).filter(([, set]) => set.size).map(([key, set]) => [key, [...set]]));
   assert.deepEqual(names('/A#20B Do % /Nao Do\n(/Nao Do \\) /Nao Do) Tj [(/Nao) 3 <2f4e>] TJ'), { XObject: ['A B'] });
@@ -302,6 +455,18 @@ test('nomes que um conteúdo chama: comentários, textos, listas e imagem embuti
   assert.deepEqual(names('/Span << /ActualText (x) /MCID 1 >> BDC EMC /OC /M1 BDC EMC /P /M2 DP'), { Properties: ['M1', 'M2'] });
   assert.deepEqual(names('BI /W 4 /H 1 /CS /Cs9 /BPC 8 ID \x01 EI\x02\xff EI Q /Im1 Do'), { ColorSpace: ['Cs9'], XObject: ['Im1'] });
   assert.deepEqual(names('BX /X1 novidade EX /Im1 Do'), { XObject: ['Im1'] });
+  // Operador colado no número, e números fora da norma.
+  assert.deepEqual(names('BT /F1 40Tf 1 0 0 1 9 9Tm (x)Tj ET 1e-5 --3 +.5 w /Im1 Do'), { Font: ['F1'], XObject: ['Im1'] });
+  assert.throws(() => names('/F1 40Txf'));
+  // Imagem embutida com o EI colado nos dados, e outra adiante com ele separado.
+  const inline = (data) => `q BI /W 8 /H 2 /BPC 1 /IM true ID ${data}EI Q`;
+  assert.deepEqual(names(`${inline('\xaa\x55')} /Im1 Do ${inline('\xaa\x00\n')} /Im2 Do`), { XObject: ['Im1', 'Im2'] });
+  // Sem filtro, o tamanho vem das chaves: um "EI Q" no meio dos dados não é o fim.
+  assert.deepEqual(names('BI /W 29 /H 1 /BPC 8 /CS /G ID 1234 EI Q /Nao Do 1 2 3 4 5 6EI Q /Im1 Do').XObject, ['Im1']);
+  // Dados em letras: o fim é a marca deles.
+  assert.deepEqual(names('BI /W 4 /H 4 /BPC 8 /CS /G /F /A85 ID abEI\n/NaoDo/NaoDo/NaoDo~> EI Q /Im1 Do').XObject, ['Im1']);
+  // Compactada: vale o primeiro EI plausível.
+  assert.deepEqual(names('BI /W 4 /H 4 /BPC 8 /CS /G /F /Fl ID \x78\x9c\x01EI Q /Im1 Do BI /W 1 /H 1 /BPC 8 /CS /G /F /Fl ID \x78 EI Q').XObject, ['Im1']);
 });
 
 // ---------- Conferência final ----------
@@ -348,7 +513,7 @@ test('o arquivo nunca fica maior, e o conteúdo da página vai igual, byte a byt
 
 test('app: a conferência olha o arquivo pronto (assinado ou com senha) antes de ele ir para o resultado', () => {
   const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
-  const order = ['signer.sign(chosen', 'crypt.protectPdf(bytes', 'await checkContents(bytes, password)', 'files.push({ file'].map((part) => app.indexOf(part));
+  const order = ['signer.sign(chosen', 'crypt.protectPdf(bytes', 'await checkContents(bytes, password, ', 'files.push({ file'].map((part) => app.indexOf(part));
   assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), order.join(' '));
   // A cópia com as listas inteiras (whole) é só da prévia na tela.
   assert.doesNotMatch(app, /whole/);
