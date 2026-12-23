@@ -12,6 +12,7 @@ import { paintRedactions } from '../web/js/redact.js';
 import { guarded } from '../web/js/pdfjs-decoders/guard.js';
 import { pointsOf } from '../web/js/pdfjs-decoders/openjpeg_nowasm_fallback.js';
 import { unread } from '../web/js/pdfjs-decoders/jbig2_nowasm_fallback.js';
+import { UNLOADED } from '../web/js/pdf-warnings.js';
 import { requireDrawn } from '../web/js/drawn-page.js';
 import EN from '../web/js/i18n-en.js';
 
@@ -19,7 +20,8 @@ const file = (path) => new Uint8Array(readFileSync(new URL(`fixtures/${path}`, i
 const GRAY = '/ColorSpace /DeviceGray /BitsPerComponent 1';
 
 let render;
-before(async () => { render = (await startRenderer()).renderPdfPage; });
+let textItems;
+before(async () => { ({ renderPdfPage: render, pageTextItems: textItems } = await startRenderer()); });
 after(stopRenderer);
 
 // Um PDF com as páginas dadas, cada uma com as imagens que ela desenha; images: nome → {dict, data}.
@@ -251,4 +253,48 @@ test('worker preso: a página fica sem desenho em vez de esperar para sempre, e 
   freezeWorkers();
   await assert.rejects(render(key, bytes, 0, { maxSide: 200, check: 2 }), /parou de responder/);
   assert.equal(mismatches(await draw(bytes, 0, key)), 0);
+});
+
+test('o arquivo do decodificador não veio: o worker avisa, e a imagem falta', async () => {
+  const sent = [];
+  const { postMessage } = globalThis;
+  globalThis.postMessage = (data) => sent.push(data.type);
+  try {
+    await assert.rejects(guarded(async () => { throw new TypeError('Failed to fetch dynamically imported module'); }, {}, 100)({}), TypeError);
+  } finally {
+    globalThis.postMessage = postMessage;
+  }
+  assert.deepEqual(sent, [UNLOADED]);
+});
+
+test('sem o arquivo do decodificador: o worker só é trocado quando o arquivo volta a vir, e a leitura de texto em andamento termina', async () => {
+  const bytes = pdfWith({ Im0: scan('JBIG2') }, [['Im0']], 'BT /F1 9 Tf 20 100 Td (TEXTO) Tj ET');
+  const { Worker } = globalThis;
+  let made = 0;
+  globalThis.Worker = class extends Worker { constructor(...args) { super(...args); made++; } };
+  let online = false;
+  const asked = [];
+  document.head = { append(link) { asked.push(link.href.split('/').at(-1)); setTimeout(() => (online ? link.onload() : link.onerror())); } };
+  const key = {};
+  try {
+    await draw(bytes, 0, key);
+    made = 0;
+    asked.length = 0;
+    globalThis.postMessage({ type: UNLOADED });
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    await draw(bytes, 0, key);
+    assert.equal(made, 0, 'sem rede, fica o mesmo');
+    assert.deepEqual(asked.sort(), ['jbig2_nowasm_fallback.js', 'openjpeg_nowasm_fallback.js']);
+    online = true;
+    const text = textItems(key, bytes, 0);
+    const canvas = await draw(bytes, 0, key);
+    assert.equal(made, 1, 'com rede, um novo');
+    assert.equal(canvas.missing, false);
+    assert.equal((await text).items[0].str, 'TEXTO');
+    await draw(bytes, 0, key);
+    assert.equal(made, 1, 'e só um');
+  } finally {
+    globalThis.Worker = Worker;
+    delete document.head;
+  }
 });

@@ -14,10 +14,14 @@ const LARGE = 8e6; // pontos: a memória pedida por uma imagem destas não fica 
  */
 export function guarded(load, sizes, limit, unread = () => false) {
   return async (options) => {
-    let decoder = await (await load()).default(options);
+    const file = await load().catch((err) => {
+      console.warn(`#getJsModule: ${err}`); // como o PDF.js avisa quando o arquivo não vem: o app troca o worker (pdf-render.js)
+      throw err;
+    });
+    let decoder = await file.default(options);
     let input;
     // A memória do decodificador só cresce, e depois de uma falha no meio não serve mais: a próxima imagem usa um novo.
-    const renew = async () => { decoder = await (await load()).default(options); };
+    const renew = async () => { decoder = await file.default(options); };
     return new Proxy({}, {
       get(_, name) {
         if (name === 'then') return undefined;

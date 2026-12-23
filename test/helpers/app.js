@@ -1,0 +1,84 @@
+// O app inteiro (web/js/app.js) no Node: a tela é de mentira, e o resto é o de verdade, do arquivo aberto ao PDF pronto.
+// Serve para testar a ligação entre os módulos, que só existe no app.js.
+import { registerHooks } from 'node:module';
+import { Canvas, jpegOf, makeCanvas } from './canvas.js';
+import { startRenderer } from './pdfjs.js';
+
+// Um elemento que aceita tudo o que a tela faz com ele. O que o app põe (textContent, value, hidden) fica guardado.
+function makeElement(tag = 'div') {
+  const listeners = [];
+  const attributes = new Map();
+  const own = {
+    tagName: tag.toUpperCase(), hidden: false, disabled: false, checked: false, value: '', textContent: '', className: '', open: false, files: [],
+    children: [], childNodes: [], options: [], dataset: {}, style: { setProperty() {}, removeProperty() {} }, clientWidth: 400, clientHeight: 600,
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute: (name, value) => attributes.set(name, String(value)), getAttribute: (name) => attributes.get(name) ?? null,
+    removeAttribute: (name) => attributes.delete(name), hasAttribute: (name) => attributes.has(name), toggleAttribute() {},
+    addEventListener: (type, listener) => listeners.push([type, listener]), removeEventListener() {}, matches: () => false, contains: () => false,
+    querySelector: () => makeElement(), querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 600, width: 400, height: 600 }),
+    decode: async () => {}, getAnimations: () => [],
+    fire: (type) => Promise.all(listeners.filter(([name]) => name === type).map(([, listener]) => listener({ target: element, currentTarget: element, preventDefault() {}, stopPropagation() {} }))),
+  };
+  const element = new Proxy(own, {
+    get(target, key) {
+      if (key in target || typeof key === 'symbol') return target[key];
+      if (['closest', 'cloneNode', 'appendChild', 'insertBefore'].includes(key)) return () => makeElement();
+      if (key === 'getContext') return () => makeCanvas(1, 1).getContext('2d');
+      if (['parentElement', 'nextElementSibling', 'firstElementChild', 'content'].includes(key)) return (target[key] = makeElement());
+      return () => undefined; // append, focus, scrollIntoView, showModal…
+    },
+  });
+  return element;
+}
+
+/**
+ * Liga o app. swap: troca funções de um módulo do app ({'ocr.js': (real) => ({...})}), para ver o que ele faz quando
+ * uma etapa erra.
+ * @returns {Promise<{find: (selector: string) => object, files: File[]}>} files: os PDFs que o app entregou
+ */
+export async function startApp({ swap = {} } = {}) {
+  await startRenderer();
+  const known = new Map();
+  const find = (selector) => {
+    if (!known.has(selector)) known.set(selector, makeElement());
+    return known.get(selector);
+  };
+  Canvas.prototype.toBlob = function toBlob(done, type) { done(new Blob([jpegOf(this)], { type })); };
+  for (const name of ['setAttribute', 'addEventListener', 'append', 'remove']) Canvas.prototype[name] ??= () => {};
+  const files = [];
+  const create = URL.createObjectURL;
+  URL.createObjectURL = (blob) => { if (blob instanceof File) files.push(blob); return create.call(URL, blob); };
+  const createCanvas = globalThis.document.createElement;
+  Object.assign(globalThis.document, {
+    querySelector: find, querySelectorAll: () => [], getElementById: (id) => find(`#${id}`), addEventListener() {}, body: makeElement('body'), hidden: false,
+    createElement: (tag) => (tag === 'canvas' ? createCanvas(tag) : makeElement(tag)), createElementNS: () => makeElement(), createTextNode: (text) => text,
+    createDocumentFragment: () => makeElement(), fonts: { add() {}, load: async () => [], ready: Promise.resolve() },
+  });
+  Object.assign(globalThis.document.documentElement, { lang: 'pt-BR', style: { setProperty() {} }, classList: { add() {}, remove() {}, toggle() {} } });
+  const window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }), scrollBy() {}, scrollTo() {}, devicePixelRatio: 1, innerWidth: 400, innerHeight: 800 };
+  window.requestAnimationFrame = (run) => setTimeout(run);
+  window.top = window.self = window;
+  const globals = {
+    window, matchMedia: window.matchMedia, location: new URL('http://localhost/'), getComputedStyle: () => new Proxy({}, { get: () => '0' }),
+    requestAnimationFrame: window.requestAnimationFrame, cancelAnimationFrame: clearTimeout, addEventListener() {},
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+    MutationObserver: class { observe() {} disconnect() {} }, HTMLElement: class {}, Node: class {},
+  };
+  for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+  globalThis.testSwap = swap;
+  registerHooks({
+    resolve(specifier, context, next) {
+      const found = next(specifier, context);
+      const name = found.url.split('/').at(-1);
+      return Object.hasOwn(swap, name) && !context.parentURL?.startsWith('data:') ? { url: wrapped(found.url, name), shortCircuit: true } : found;
+    },
+  });
+  await import('../../web/js/app.js');
+  return { find, files };
+}
+
+// O módulo de verdade, com as funções trocadas por cima.
+const wrapped = (url, name) => `data:text/javascript,${encodeURIComponent(`
+import * as real from ${JSON.stringify(url)};
+export * from ${JSON.stringify(url)};
+export const { ${Object.keys(globalThis.testSwap[name]({})).join(', ')} } = globalThis.testSwap[${JSON.stringify(name)}](real);`)}`;

@@ -2697,8 +2697,8 @@ async function findData() {
           done++;
         }
       } catch (err) {
-        if (cancelled || err instanceof Cancelled || err?.name === 'OcrCancelled' || err?.name === 'OcrError') throw err;
-        unreadable.push(i + 1); // ex.: página de PDF que o PDF.js não consegue ler
+        if (cancelled || err instanceof Cancelled || err?.name === 'OcrCancelled' || (err?.name === 'OcrError' && !err.pdfPage)) throw err;
+        unreadable.push(i + 1); // ex.: página de PDF que o PDF.js não consegue ler ou desenhar
         continue;
       }
       for (const { type, value, rect } of found) {

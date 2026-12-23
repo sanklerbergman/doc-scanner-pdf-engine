@@ -476,7 +476,7 @@ function covers(mine, theirs) {
   if (theirs.unknown && !mine.paints) return true;
   if (mine.masked && mine.inside !== theirs.inside) return false;
   if (mine.paints && mine.look !== (theirs.look ?? 0)) return false;
-  // Imagem chamada pela letra de uma fonte: vale a mesma fonte nas duas páginas, sem comparar a posição.
+  // Imagem chamada pela letra de uma fonte: bastam as conferências acima.
   if (mine.letter && theirs.letter) return true;
   const wanted = theirs.unknown ? mine.extent : theirs.shown; // sem saber o que ela mostrava, só vale inteiro à vista
   return (mine.sure && holds(mine.sure, wanted, ...mine.slack)) || samePlace(mine, theirs);

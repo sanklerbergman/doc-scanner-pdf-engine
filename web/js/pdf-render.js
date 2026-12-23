@@ -5,10 +5,11 @@
 // da página, incluindo connect-src 'none' (mesmo truque do Worker dos filtros, em imaging.js). WebAssembly e
 // XFA ficam desligados e os scripts do PDF nunca rodam.
 import * as pdfjs from '../vendor/pdfjs/pdf.min.js';
-import { MISSED, PING } from './pdf-warnings.js';
+import { MISSED, UNLOADED, PING } from './pdf-warnings.js';
 
 // Sem WebAssembly, o PDF.js abre JBIG2, CCITT e JPEG 2000 com os decodificadores em JavaScript desta pasta.
 const DECODERS = new URL('./pdfjs-decoders/', import.meta.url).href;
+const DECODER_FILES = ['jbig2', 'openjpeg'].map((name) => new URL(`../vendor/pdfjs/${name}_nowasm_fallback.js`, import.meta.url).href);
 
 let started = false;
 let port; // o worker, para o PDF.js
@@ -17,6 +18,9 @@ let answered = true;
 let loaded = false; // já mandou a primeira mensagem
 let dropWorker; // encerra o worker preso: o que esperava por ele falha, e o próximo desenho usa um novo
 let failed; // rejeita se o módulo do worker não carregar
+let undecoded = false; // o arquivo de um decodificador não carregou neste worker, que guarda a falha para sempre
+let retireWorker; // deixa o worker para trás: quem lê texto nele termina, e o próximo desenho usa um novo
+const reading = new Set(); // leituras de texto em andamento
 function startWorker() {
   if (started) return;
   started = true;
@@ -39,6 +43,11 @@ function startWorker() {
       drop('O worker do PDF.js não carregou.');
     };
     dropWorker = () => drop('O worker do PDF.js parou de responder.');
+    retireWorker = () => {
+      started = false;
+      documents.clear();
+      Promise.allSettled([...reading]).then(() => worker.terminate());
+    };
     worker.addEventListener('error', onError, { once: true });
     worker.addEventListener('message', () => worker.removeEventListener('error', onError), { once: true });
   });
@@ -46,14 +55,28 @@ function startWorker() {
   worker.addEventListener('message', ({ data }) => {
     loaded = true;
     if (data?.type === MISSED) missed++;
+    if (data?.type === UNLOADED) undecoded = true;
     if (data?.type === PING) answered = true;
   });
   loaded = false;
   answered = true;
+  undecoded = false;
   ping = () => { answered = false; worker.postMessage({ type: PING }); };
   // O worker avisa tudo (pdf-warnings.js escolhe o que interessa); na tela, só os erros.
   port = new pdfjs.PDFWorker({ port: worker, verbosity: pdfjs.VerbosityLevel.WARNINGS });
 }
+
+// ---------- Os arquivos dos decodificadores ----------
+// O worker só os pede na primeira imagem que precisa deles, e aí pode não haver rede. Pedidos aqui, logo depois do primeiro
+// desenho, o service worker os guarda. A página não pode usar fetch (connect-src 'none'): o <link> respeita script-src.
+const fetchFile = (href) => new Promise((resolve) => {
+  const link = document.createElement('link');
+  Object.assign(link, { rel: 'preload', as: 'script', fetchPriority: 'low', href, onload: () => resolve(true), onerror: () => resolve(false) });
+  document.head.append(link);
+}).catch(() => false);
+const fetchDecoders = async () => (await Promise.all(DECODER_FILES.map(fetchFile))).every(Boolean);
+const soon = (promise, ms) => Promise.race([promise, new Promise((resolve) => { setTimeout(resolve, ms, false); })]);
+let kept; // já pediu os arquivos nesta visita
 
 const documents = new Map(); // chave (documento do pdf-reader) → promessa do documento do PDF.js
 
@@ -133,9 +156,15 @@ async function missesImage(page) {
  *   quanto tempo (ms) ver se o worker responde
  * @returns {Promise<HTMLCanvasElement & {missing: boolean}>} missing: alguma imagem da página ficou fora do desenho
  */
-export const renderPdfPage = (key, bytes, index, options) => oneAtATime(() => {
+export const renderPdfPage = (key, bytes, index, options) => oneAtATime(async () => {
+  // Sem o arquivo ainda ao alcance, fica o worker que está no ar: ele abre todo o resto.
+  if (started && undecoded && await soon(fetchDecoders(), 8000)) retireWorker();
   startWorker();
-  return whileAnswering(() => draw(key, bytes, index, options), options.check);
+  try {
+    return await whileAnswering(() => draw(key, bytes, index, options), options.check);
+  } finally {
+    kept ??= fetchDecoders(); // sem esperar por eles
+  }
 });
 
 async function draw(key, bytes, index, { maxSide, rotation = 0 }) {
@@ -199,7 +228,11 @@ function tiltedBox(item, viewport, height) {
  */
 export function pageTextItems(key, bytes, index, options = {}) {
   startWorker();
-  return Promise.race([readTextItems(key, bytes, index, options), failed]);
+  const job = Promise.race([readTextItems(key, bytes, index, options), failed]);
+  reading.add(job);
+  const done = () => reading.delete(job);
+  job.then(done, done);
+  return job;
 }
 
 async function readTextItems(key, bytes, index, { fonts = false }) {
