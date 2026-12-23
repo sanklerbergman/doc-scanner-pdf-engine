@@ -2,7 +2,7 @@
 // vira, e a imagem do Word girada, espelhada ou recortada. As fotos são JPEG de verdade.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deps, open, scan, generate, contents, copied, shown, opaque, turned, isRed, isYellow, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
+import { deps, open, scan, generate, contents, copied, shown, opaque, turned, isRed, isYellow, recognized, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
 import { makeCanvas } from './helpers/canvas.js';
 import { makeDocx, p, drawing } from './helpers/docx.js';
 import { encodeJpeg, exif, withSegments } from './helpers/jpeg.js';
@@ -36,7 +36,7 @@ for (const orientation of [3, 5, 6]) {
     assert.ok(plain.inside > 100 && !plain.outside, `sem a edição, o texto aparece em pé, no lugar dele: ${JSON.stringify(plain)}`);
     assert.match(await copied(page), new RegExp(`${SECRET}[^]*${OPEN}`));
 
-    assert.match(await deps.saveEdits(page, list), NOTE.photo);
+    assert.match(await deps.saveEdits(page, list), NOTE.photo); assert.ok(recognized(page));
     assert.equal(count(await shown(page), isRed, list[0]).inside, 0, 'na prévia');
     const text = await copied(page);
     assert.ok(!text.includes(SECRET) && text.includes(OPEN), text);
@@ -89,7 +89,7 @@ for (const [name, size, attrs, fill, orientation, shownSize, red] of CASES) {
     for (const turn of [0, 90]) {
       page.rotation = turn;
       const edits = list().map((edit) => (turn ? turned(edit) : edit));
-      assert.match(await deps.saveEdits(page, edits), NOTE.word);
+      assert.match(await deps.saveEdits(page, edits), NOTE.word); assert.ok(recognized(page));
       const view = await shown(page);
       assert.equal(count(view, isRed, edits[0]).inside + count(view, isRed, edits[0]).outside, 0, `na prévia, giro ${turn}`);
       assert.equal(await copied(page), OPEN, 'na cópia');

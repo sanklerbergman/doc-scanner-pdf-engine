@@ -26,9 +26,8 @@ import { paintStack, ensurePageTextFonts } from './edit-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 import * as notes from './pending-notes.js';
 
-// A aba aberta antes da 5.13.4 tem o pending-notes.js antigo, sem unproven, e o app dela não tira do arquivo o que uma
-// edição tapa: ali o aviso fica à vista em toda página.
-const unproven = notes.unproven ?? (() => true);
+// A aba aberta antes da 5.13.5 tem o pending-notes.js antigo, sem unprovenEdits: ali o aviso fica à vista em toda página.
+const unproven = notes.unprovenEdits ?? (() => true);
 
 /**
  * @typedef {object} Tool

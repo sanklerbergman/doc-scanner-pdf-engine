@@ -877,8 +877,6 @@ export default {
   '{n} página sai como imagem, sem texto': '{n} page comes out as an image, without text',
   '{n} páginas saem como imagem, sem texto': '{n} pages come out as images, without text',
   'Esta página vai sair como imagem, e o texto dela deixa de ser selecionável.': 'This page will come out as an image, and its text will no longer be selectable.',
-  'O que você tapou sai do PDF.': 'What you covered is removed from the PDF.',
-  'Conferido: nada sob as tarjas nem sob o que você tapou': 'Checked: nothing under the redactions or under what you covered',
   'Conferindo as edições da página {n} de {total}…': 'Checking the edits on page {n} of {total}…',
   'Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.': "Couldn't check what the edits covered on page {n}: the PDF was not created. Try again.",
   'Não deu para conferir o que as edições taparam na página {n}: o texto não foi copiado. Tente de novo.': "Couldn't check what the edits covered on page {n}: the text was not copied. Try again.",

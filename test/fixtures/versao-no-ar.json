@@ -1,5 +1,5 @@
 {
-  "version": "5.13.4",
+  "version": "5.13.5",
   "opening": ["all-pages-text.js","all-pages.js","app.js","camera.js","config.js","controls.js","covered.js","drawn-page.js","edit-marks.js","edit-media.js","edit-nudge.js","edit-shapes.js","edit-text.js","edit-types.js","edits.js","filters.js","find-data.js","fonts.js","geometry.js","i18n.js","icc.js","imaging.js","inflate.js","keyboard-panel.js","md5.js","ocr-layer.js","ocr-plan.js","page-cover.js","page-text.js","page-zoom.js","pdf.js","pending-notes.js","pix.js","ranges.js","redact.js","reorder.js","replace-text.js","rubric.js","stamp.js","suggest-name.js","viewer.js","watermark.js"],
   "modules": {
     "all-pages-text.js": {"exports":[],"imports":{"all-pages.js":["addAllPagesOption","spotGrid"],"edit-text.js":["NUMBER_FORMATS","allPagesText","droppedMessage","winAnsiText"],"i18n.js":["t"]},"lazy":{}},
@@ -62,7 +62,7 @@
     "pdf-warnings.js": {"exports":["MISSED","PING","UNLOADED","answerPings","reportMissedImages"],"imports":{},"lazy":{}},
     "pdf.js": {"exports":["BYTE_RANGE_SPACE","PAGE_SIZES","STANDARD_FONTS","buildPdf","buildPdfToSign","fillSignature","finishSignature","layoutPage","pageCovers","pdfDate","readJpegInfo","redactedEdits","signedRanges"],"imports":{"edit-text.js":["replacementEdits"],"edit-types.js":[],"edits.js":["editsContent","pdfValue","resourceCollector","stackLayers"],"fonts.js":["isExtraFont","winAnsiCode"],"icc.js":["srgbProfile"],"md5.js":["md5"],"ocr-layer.js":["OCR_FONT","ocrLayer"],"redact.js":["redactionColor","toRotatedRects"],"stamp.js":["STAMP_FONTS","buildStamp","stampPageIndex"]},"lazy":{}},
     "pdfa-fonts.js": {"exports":["embedFonts","usedCharacters"],"imports":{"edits.js":["editCharacters"],"fonts.js":["isExtraFont","loadExtraFontBytes","winAnsiCode"],"md5.js":["md5"],"ocr-layer.js":["OCR_FONT","ocrText"],"pdf.js":["redactedEdits"],"ttf.js":["readTrueType"]},"lazy":{}},
-    "pending-notes.js": {"exports":["coverNote","pendingNotes","unproven"],"imports":{"i18n.js":["t"]},"lazy":{}},
+    "pending-notes.js": {"exports":["coverNote","pendingNotes","unproven","unprovenEdits"],"imports":{"i18n.js":["t"]},"lazy":{}},
     "pix.js": {"exports":["crc16","pixPayload"],"imports":{},"lazy":{}},
     "pkcs12.js": {"exports":["Pkcs12Error","pkcs12Kdf","readPkcs12"],"imports":{"asn1.js":["Asn1Error","CONTEXT","TAG","UNIVERSAL","expect","integer","octets","oid","parse","sequence"],"i18n.js":["t"],"legacy-ciphers.js":["CipherError","decryptRc2Cbc","decryptTripleDesCbc"]},"lazy":{}},
     "ranges.js": {"exports":["parseRanges"],"imports":{"i18n.js":["plural","t"]},"lazy":{}},

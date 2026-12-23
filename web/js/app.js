@@ -2118,7 +2118,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       : (useOcr ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR.', { pages: pagesText })
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }));
     // O que o app ainda não garante (#54): a nota, e os carimbos que ficam de fora.
-    const pending = pendingNotes(list, groups, covers.some((each) => each.some(Boolean)));
+    const pending = pendingNotes(list, groups, covers.some((each) => each.some(Boolean)), extras);
     // O cartão mostra o que foi conferido de verdade, como carimbo, e os avisos; o leitor de tela ouve tudo uma vez só,
     // pela região de aviso (que fica escondida na tela com o sucesso: o cartão já diz).
     const checks = [
