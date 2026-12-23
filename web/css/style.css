@@ -787,6 +787,11 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
   .viewer-head { padding: 4px 8px; gap: 8px; }
   .viewer-head h2 { font-size: 0.9375rem; }
   .viewer-frame { flex: 1 0 auto; height: max(60dvh, 150px); min-height: max(60dvh, 150px); }
+  /* O aviso fixo (#54) em até duas linhas de letra menor, e a página cede o espaço dele: a dica, as ferramentas e os
+     botões ficam onde estavam sem o aviso. */
+  .viewer .edit-note { padding: 2px 8px; font-size: 0.75rem; line-height: 1.3; }
+  .edit-note:not([hidden]) ~ .viewer-frame { height: max(60dvh - 37px, 150px); min-height: max(60dvh - 37px, 150px); }
+  #redact-note:not([hidden]) ~ #redact-text-panel .text-input { height: 44px; min-height: 44px; padding-block: 8px; } /* o painel não cobre o aviso */
   .viewer-hint { height: auto; max-height: none; padding: 4px 12px; font-size: 0.8125rem; line-height: 1.4; }
   .viewer-hint:empty { display: none; }
   .viewer-actions, .redact-options {
@@ -904,6 +909,8 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
 }
 .edit[data-tool="select"] { cursor: default; }
 .edit img { display: block; width: 100%; height: 100%; -webkit-user-drag: none; box-shadow: 0 0 0 1px var(--border); }
+/* Aviso fixo do Editar e do Tarjar, embaixo da barra do título (#54). */
+.edit-note { flex: none; margin: 0; padding: 8px 16px; text-align: center; font-size: 0.875rem; font-weight: 600; line-height: 1.4; color: var(--text); background: var(--surface); border-bottom: 1px solid var(--border); }
 .edit-canvas, .edit-boxes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .edit-box { position: absolute; box-sizing: border-box; pointer-events: auto; cursor: move; }
 .edit[data-tool="create"] .edit-box:not(.selected) { cursor: crosshair; }

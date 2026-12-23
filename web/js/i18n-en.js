@@ -133,6 +133,8 @@ export default {
   'Preencher': 'Fill in',
   'Copiar texto': 'Copy text',
   'Ferramentas de edição': 'Editing tools',
+  'Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.':
+    'We can\'t guarantee yet that what you hide here is removed from the PDF. Until we fix this, don\'t share a PDF with hidden data.',
   'Zoom da página': 'Page zoom',
   'Diminuir o zoom': 'Zoom out',
   'Diminuir o zoom (tecla −)': 'Zoom out (− key)',
@@ -303,7 +305,7 @@ export default {
   'As tarjas e as edições da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The redactions and edits on page {n} were removed because the crop changed: mark them again.',
   'As tarjas da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The redactions on page {n} were removed because the crop changed: mark them again.',
   'As edições da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The edits on page {n} were removed because the crop changed: make them again.',
-  'Arraste sobre o que esconder. O que fica sob a tarja é apagado, não só coberto. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.': 'Drag over what to hide. What is under the redaction is erased, not just covered. This page is from a PDF: with a redaction, it comes out as an image, and its text is no longer selectable.',
+  'Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.': 'Drag over what to hide. This page is from a PDF: with a redaction, it comes out as an image, and its text is no longer selectable.',
   'Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.': 'Drag over what to hide. What is under the redaction is erased from the PDF, not just covered.',
   'Página {page}: {n} tarja. O que está embaixo vai ser apagado do PDF.': 'Page {page}: {n} redaction. What is underneath will be erased from the PDF.',
   'Página {page}: {n} tarjas. O que está embaixo vai ser apagado do PDF.': 'Page {page}: {n} redactions. What is underneath will be erased from the PDF.',
@@ -365,6 +367,8 @@ export default {
   'A página {pages}, de PDF, saiu como imagem: o texto dela não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.': 'Page {pages}, from a PDF, came out as an image: its text is not selectable. To keep it searchable, turn on "Searchable text (OCR)" in the settings and create the PDF again.',
   'As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.': 'Pages {pages}, from a PDF, came out as images: their text comes from OCR, without what was under the redactions.',
   'As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.': 'Pages {pages}, from a PDF, came out as images: their text is not selectable. To keep it searchable, turn on "Searchable text (OCR)" in the settings and create the PDF again.',
+  'Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.':
+    'We can\'t guarantee yet that what you hid or removed is gone from the file. Until we fix this, don\'t share this PDF if it had data no one should see.',
   'Tarjas conferidas: não sobrou texto embaixo delas.': 'Redactions checked: no text is left under them.',
   'Cancelado. Nenhum PDF foi gerado.': 'Canceled. No PDF was created.',
   'Algo deu errado ao gerar o PDF: {message}': 'Something went wrong while creating the PDF: {message}',

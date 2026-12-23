@@ -395,6 +395,10 @@
       <!-- No celular, o "Fechar" vira só o X (css/style.css), para o título com o número da página caber (#36). -->
       <button id="viewer-close" type="button" class="btn viewer-close"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-remove"/></svg> <span class="viewer-close-text">Close</span></button>
     </div>
+    <!-- Aviso fixo do modo Editar (js/editor.js mostra e esconde): fica no alto, fora da dica, que troca a cada ação. -->
+    <p id="edit-note" class="edit-note" hidden>We can't guarantee yet that what you hide here is removed from the PDF. Until we fix this, don't share a PDF with hidden data.</p>
+    <!-- O mesmo aviso no Tarjar, no Substituir e no Trocar texto, só em página de PDF (js/viewer.js). Sai com a #58. -->
+    <p id="redact-note" class="edit-note" hidden>We can't guarantee yet that what you hide here is removed from the PDF. Until we fix this, don't share a PDF with hidden data.</p>
     <!-- Moldura: as setas de anterior/próxima ficam nas laterais, como num leitor de PDF, e não rolam junto
          com a imagem ampliada. Também dá para usar as setas do teclado ou deslizar o dedo. -->
     <div class="viewer-frame">
@@ -466,7 +470,7 @@
     </div>
     <!-- Ferramentas do modo Editar, numa linha só (rola de lado no celular): js/editor.js põe os botões. -->
     <div class="edit-tools-wrap">
-      <div id="edit-tools" class="edit-tools" role="toolbar" aria-label="Editing tools" hidden></div>
+      <div id="edit-tools" class="edit-tools" role="toolbar" aria-label="Editing tools" aria-describedby="edit-note" hidden></div>
       <svg class="icon edit-tools-more edit-tools-more-start" aria-hidden="true" focusable="false"><use href="#i-right"/></svg>
       <svg class="icon edit-tools-more edit-tools-more-end" aria-hidden="true" focusable="false"><use href="#i-right"/></svg>
     </div>
@@ -655,7 +659,7 @@
   <footer class="site-footer">
     <div class="wrap">
       <p>Made by the community, for the community. Open source under the MIT license — <a data-repo-link href="#" rel="noopener noreferrer">contribute on GitHub</a>.</p>
-      <p class="version">Version <a data-release-link href="#" rel="noopener noreferrer">5.13.0</a></p>
+      <p class="version">Version <a data-release-link href="#" rel="noopener noreferrer">5.13.1</a></p>
       <p class="signature"><a href="https://sankler.com.br" rel="noopener noreferrer">by <picture><source srcset="../sankler-logo-reduzido-fundo-escuro.svg" media="(prefers-color-scheme: dark)"><img src="../sankler-logo-reduzido-fundo-claro.svg" alt="Sankler" width="114" height="18"></picture></a></p>
     </div>
   </footer>

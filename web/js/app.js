@@ -24,6 +24,7 @@ import { segmented, setChoice, focusChoice, hidePasswords, setupPasswordToggles,
 import './all-pages-text.js'; // numeração, cabeçalho e rodapé (fase 2)
 import './watermark.js'; // marca d'água em todas as páginas (fase 3)
 import { forgetMedia, keepImages } from './edit-media.js';
+import { pendingNotes } from './pending-notes.js';
 import './rubric.js'; // rubrica em todas as páginas (fase 4)
 
 // O site oficial já proíbe ser embutido em outro pelo cabeçalho frame-ancestors (web/_headers). Esta checagem
@@ -1077,7 +1078,7 @@ const viewer = setupViewer({
   },
   renderPlain: (page) => (isPhoto(page) ? photoForRedaction(page) : renderProcessed(page, { redact: false })),
   redactHint: (page) => (page.kind === 'pdf'
-    ? t('Arraste sobre o que esconder. O que fica sob a tarja é apagado, não só coberto. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
+    ? t('Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
     : t('Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.')),
   async saveRedactions(page, list) {
     // Tarja marcada "Repetir em todas as páginas" (#37): cópia no mesmo lugar em cada outra página, sem repetir uma que
@@ -1911,21 +1912,23 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         : t('A página {pages}, de PDF, saiu como imagem: o texto dela não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }))
       : (useOcr ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }));
-    const covered = !redacted.length ? '' : t('Tarjas conferidas: não sobrou texto embaixo delas.');
+    // O que o app ainda não garante (#54): a nota, e os carimbos que ficam de fora.
+    const pending = pendingNotes(list, groups, extras);
+    const covered = !redacted.length || !pending.redactions ? '' : t('Tarjas conferidas: não sobrou texto embaixo delas.');
     // O cartão mostra o que foi conferido de verdade, como carimbo, e os avisos; o leitor de tela ouve tudo uma vez só,
     // pela região de aviso (que fica escondida na tela com o sucesso: o cartão já diz).
     const checks = [
       // Sem assinatura nem PDF/A, o PDF não leva metadado nenhum (pdf.js); assinado, leva o certificado e a hora,
       // e o PDF/A leva a identificação do padrão (XMP).
-      !signer && !pdfa && t('Sem metadados'),
-      redacted.length && t('Tarjas conferidas: nada sob elas'),
+      !signer && !pdfa && pending.metadata && t('Sem metadados'),
+      redacted.length && pending.redactions && t('Tarjas conferidas: nada sob elas'),
       password && t('Protegido com senha (AES-256)'),
       signer && t('Assinado por {name}', { name: signer.name }),
       pdfa && 'PDF/A-2b',
       useOcr && scanned.some((page) => page.ocr?.words.length) && t('Texto pesquisável'),
     ].filter(Boolean);
-    showResult(groups, signer, { checks, notes: [asImage, kept, read, unsure, hadText] });
-    announce([ready, locked, covered, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
+    showResult(groups, signer, { checks, notes: [pending.hidden, asImage, kept, read, unsure, hadText] });
+    announce([ready, pending.hidden, locked, covered, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
     ok = true;
   } catch (err) {
     if (cancelled || err instanceof Cancelled) {

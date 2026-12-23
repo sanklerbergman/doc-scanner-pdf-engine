@@ -173,6 +173,9 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
   const canvas = $('#edit-canvas');
   const boxes = $('#edit-boxes');
   const toolbar = $('#edit-tools');
+  // O aviso do que o app ainda não garante fica à vista o tempo todo (#54). Este módulo é baixado só no primeiro
+  // toque em Editar: a aba aberta antes da 5.13.1 não tem o aviso no HTML, e o Editar abre do mesmo jeito.
+  const note = $('#edit-note') ?? {};
   const actions = $('#viewer-edit-actions');
   const panel = $('#edit-props');
   const fields = $('#edit-props-fields');
@@ -339,6 +342,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     redactions = base.redactions ?? [];
     surface.hidden = false;
     toolbar.hidden = false;
+    note.hidden = false; // antes do fit(): a altura dele sai da área da página
     actions.hidden = false;
     togglePanel(false);
     zoom.attach({ surface, base: wholePage, resized, cancel: cancelDrag, focus: () => (selected >= 0 ? centerOf(items[selected]) : null) });
@@ -362,7 +366,7 @@ export function setupEditor({ stage, hint, save, confirm, leave, zoom }) {
     history = [];
     selected = -1;
     zoom.detach(surface);
-    surface.hidden = toolbar.hidden = actions.hidden = panel.hidden = true;
+    surface.hidden = toolbar.hidden = note.hidden = actions.hidden = panel.hidden = true;
     boxes.replaceChildren();
     redactions = [];
     image.removeAttribute('src');
