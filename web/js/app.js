@@ -565,7 +565,7 @@ function paintOver(canvas, page, { redact = true, edits = true } = {}) {
 
 const coverOf = (page) => page.cover?.value ?? null;
 // A medida falhou: não se sabe se algo foi tapado, e isso nunca vale como "nada foi". O aviso e o resumo contam como
-// tapado; gerar e copiar medem de novo e, sem conseguir, param (coverError).
+// tapado; gerar e copiar medem de novo e, sem conseguir, param (coverError e, na cópia, copyCovers).
 const coverFailed = (page) => !!page.cover?.failed;
 const coverError = (page) => t('Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.', { n: state.pages.indexOf(page) + 1 });
 
@@ -3163,7 +3163,7 @@ async function copyCovers(page) {
     return out;
   } catch (err) {
     console.error(err);
-    throw copyError(coverError(page));
+    throw copyError(t('Não deu para conferir o que as edições taparam na página {n}: o texto não foi copiado. Tente de novo.', { n: state.pages.indexOf(page) + 1 }));
   }
 }
 

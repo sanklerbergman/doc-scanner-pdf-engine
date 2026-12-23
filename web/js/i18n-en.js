@@ -881,6 +881,7 @@ export default {
   'Conferido: nada sob as tarjas nem sob o que você tapou': 'Checked: nothing under the redactions or under what you covered',
   'Conferindo as edições da página {n} de {total}…': 'Checking the edits on page {n} of {total}…',
   'Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.': "Couldn't check what the edits covered on page {n}: the PDF was not created. Try again.",
+  'Não deu para conferir o que as edições taparam na página {n}: o texto não foi copiado. Tente de novo.': "Couldn't check what the edits covered on page {n}: the text was not copied. Try again.",
   'A conferência achou texto sob o que você tapou na página {n}: o PDF não foi gerado. Avise a gente, por favor.': 'The check found text under what you covered on page {n}: the PDF was not created. Please let us know.',
   'Tarjas conferidas: nada sob elas': 'Redactions checked: nothing underneath',
   'Protegido com senha (AES-256)': 'Password-protected (AES-256)',

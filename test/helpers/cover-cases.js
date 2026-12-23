@@ -107,7 +107,8 @@ export function coverCases(kind) {
   });
 
   // ---------- A medida que falha ----------
-  const refused = /Não deu para conferir o que as edições taparam na página 1/;
+  const refused = /^Não deu para conferir o que as edições taparam na página 1: o PDF não foi gerado\. Tente de novo\.$/;
+  const notCopied = { name: 'CopyError', message: 'Não deu para conferir o que as edições taparam na página 1: o texto não foi copiado. Tente de novo.' };
   const refuses = async () => {
     app.find('#status').textContent = '';
     app.files.length = 0;
@@ -124,7 +125,7 @@ export function coverCases(kind) {
     state.failing = 1;
     assert.match(await deps.saveEdits(page, list), NOTE[kind], 'ao aplicar');
     state.failing = 99;
-    await assert.rejects(copied(page), { name: 'CopyError', message: refused });
+    await assert.rejects(copied(page), notCopied);
     await refuses();
     state.failing = 0; // a cópia mede de novo
     assert.equal(await copied(page), OPEN);
@@ -142,7 +143,7 @@ export function coverCases(kind) {
     if (kind === 'pdf' || kind === 'scan') await until(() => summary() === 'Desligado · 1 página sai como imagem, sem texto', 'resumo');
     else assert.equal(summary(), 'Desligado');
     state.failing = 99;
-    await assert.rejects(copied(page), { name: 'CopyError', message: refused }, 'sem conseguir medir');
+    await assert.rejects(copied(page), notCopied, 'sem conseguir medir');
     await refuses();
     state.failing = 0;
     allPages(null);

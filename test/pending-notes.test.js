@@ -64,6 +64,11 @@ test('a nota do resultado em inglês', () => {
   assert.equal(dictionary[NOTE], "We can't guarantee yet that what you hid or removed is gone from the file. Until we fix this, don't share this PDF if it had data no one should see.");
 });
 
+test('a cópia recusada por falta da medida, em inglês', () => {
+  assert.equal(dictionary['Não deu para conferir o que as edições taparam na página {n}: o texto não foi copiado. Tente de novo.'],
+    "Couldn't check what the edits covered on page {n}: the text was not copied. Try again.");
+});
+
 test('o aviso ao tapar: em foto e Word, que saiu do PDF; em página de PDF, só que ela sai como imagem', () => {
   assert.equal(coverNote(photo()), 'O que você tapou sai do PDF.');
   assert.equal(coverNote(word()), 'O que você tapou sai do PDF.');
