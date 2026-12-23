@@ -10,7 +10,7 @@
 // metadados (docProps: autor, empresa, datas) nem são lidos.
 import { openZip, ZipError } from './zip.js';
 import { parseXml, elements, element, XmlError } from './xml.js';
-import { pictureCrop, vmlCrop, UNREADABLE } from './image-crop.js';
+import { pictureCrop, pictureTurn, turnedBox, vmlCrop, vmlTurn, UNREADABLE } from './image-crop.js';
 import { t } from './i18n.js';
 
 export class DocxError extends Error {}
@@ -468,9 +468,6 @@ function vmlSize(style = '') {
   return { width: read('width'), height: read('height') };
 }
 
-// O recorte que acompanha a imagem até a página (image-crop.js); turned: a imagem também está girada no Word.
-const withCrop = (crop, turned) => (crop ? { crop: { ...crop, turned } } : {});
-
 const SPECIAL_FIELDS = /^\s*(PAGE|NUMPAGES|SECTIONPAGES)\b/i;
 
 // ---------- Documento ----------
@@ -603,8 +600,8 @@ async function read(bytes, limits) {
     }
     const container = element(node, 'wp:inline') ?? element(node, 'wp:anchor');
     const extent = element(container, 'wp:extent');
-    const width = emu(extent?.attrs.cx);
-    const height = emu(extent?.attrs.cy);
+    const sizeOf = (node) => ({ width: emu(node?.attrs.cx), height: emu(node?.attrs.cy) });
+    const { width, height } = sizeOf(extent);
     const fill = find(node, 'pic:blipFill');
     const target = ctx.rels.get(find(fill, 'a:blip')?.attrs['r:embed']); // r:link (imagem externa) nunca é seguido
     const crop = pictureCrop(fill);
@@ -613,9 +610,11 @@ async function read(bytes, limits) {
       return;
     }
     imagePaths.add(target);
-    const image = { image: target, width, height, ...withCrop(crop, Number(find(node, 'a:xfrm')?.attrs.rot ?? 0) !== 0) };
+    const xfrm = element(find(node, 'pic:spPr'), 'a:xfrm');
+    const image = { image: target, ...turnedBox(pictureTurn(xfrm), { width, height }, sizeOf(element(xfrm, 'a:ext'))), ...(crop && { crop }) };
     if (container?.name === 'wp:anchor') {
-      out.push({ ...props, float: { ...image, h: anchorPosition(element(container, 'wp:positionH')), v: anchorPosition(element(container, 'wp:positionV')) } });
+      // extent: a caixa que a âncora posiciona; a imagem girada fica no centro dela.
+      out.push({ ...props, float: { ...image, ...(image.turn && { extent: { width, height } }), h: anchorPosition(element(container, 'wp:positionH')), v: anchorPosition(element(container, 'wp:positionV')) } });
     } else {
       out.push({ ...props, ...image });
     }
@@ -672,7 +671,7 @@ async function read(bytes, limits) {
           const crop = data && vmlCrop(data);
           if (target && width > 0 && height > 0 && crop !== UNREADABLE) {
             imagePaths.add(target);
-            out.push({ ...props, image: target, width, height, ...withCrop(crop, /rotation\s*:\s*[+-]?[\d.]*[1-9]/i.test(style)) });
+            out.push({ ...props, image: target, ...turnedBox(vmlTurn(style), { width, height }), ...(crop && { crop }) });
           } else if (data) notes.images++;
           else notes.shapes++;
           break;

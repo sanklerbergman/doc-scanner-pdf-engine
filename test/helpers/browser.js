@@ -65,6 +65,7 @@ class Context {
     this.matrix = [A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d, A * e + C * f + E, B * e + D * f + F];
   }
   translate(x, y) { this.transform([1, 0, 0, 1, x, y]); }
+  scale(x, y) { this.transform([x, 0, 0, y, 0, 0]); }
   rotate(angle) { this.transform([Math.cos(angle), Math.sin(angle), -Math.sin(angle), Math.cos(angle), 0, 0].map((v) => Math.round(v))); }
   getImageData() { return this.canvas.pixels(); }
   fillRect(x, y, w, h) {

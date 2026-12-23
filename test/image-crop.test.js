@@ -48,16 +48,16 @@ test('o recorte vai do Word até a página: na linha, flutuante, no cabeçalho e
     rels: [['img', 'image', 'media/a.png']],
     extra: { 'word/media/a.png': png, 'word/_rels/hdr1.xml.rels': rels },
     headers: { hdr1: `<w:p>${drawing('rIdH', 11, 10, { fill })}</w:p>` },
-    body: `<w:p>${drawing('img', 12, 10, { fill, spPr: '<a:xfrm rot="5400000"/>' })}</w:p><w:p>${drawing('img', 13, 10, { fill, anchor })}</w:p>
-      <w:p>${vmlPicture('img', 14, 10, 'cropbottom="32768f"')}</w:p><w:p>${vmlPicture('img', 15, 10, 'cropbottom=".5"', 'rotation:90')}</w:p>
+    body: `<w:p>${drawing('img', 10, 12, { fill, spPr: '<a:xfrm rot="5400000"/>' })}</w:p><w:p>${drawing('img', 13, 10, { fill, anchor })}</w:p>
+      <w:p>${vmlPicture('img', 14, 10, 'cropbottom="32768f"')}</w:p><w:p>${vmlPicture('img', 10, 15, 'cropbottom=".5"', 'rotation:90')}</w:p>
       <w:p>${drawing('img', 16, 10)}</w:p><w:p>${drawing('img', 17, 10, { fill: '<a:srcRect b="100000"/>' })}${vmlPicture('img', 18, 10, 'cropleft="?"')}</w:p>
       ${p('fim')}<w:sectPr><w:headerReference w:type="default" r:id="hdr1"/></w:sectPr>`,
   }));
   assert.equal(doc.notes.images, 2, 'os dois ilegíveis ficam de fora');
   const { pages } = layoutDocument(doc);
   const found = Object.fromEntries(pages[0].items.filter((item) => item.type === 'image').map((item) => [Math.round(item.w), item.crop]));
-  const cut = (turned) => ({ ...crop(0, 0, 0, 0.5), turned });
-  assert.deepEqual(found, { 11: cut(false), 12: cut(true), 13: cut(false), 14: cut(false), 15: cut(true), 16: undefined });
+  const cut = crop(0, 0, 0, 0.5);
+  assert.deepEqual(found, { 11: cut, 12: cut, 13: cut, 14: cut, 15: cut, 16: undefined });
 });
 
 // ---------- Posição ----------
@@ -74,9 +74,8 @@ test('posição do recorte: a caixa decide quando combina com uma só', () => {
     assert.equal(croppedOrientation(orientation, LYING, cut, { w: asExif.w * 1.029, h: asExif.h }), orientation, 'folga de 3%');
     assert.equal(croppedOrientation(orientation, LYING, cut, { w: asExif.w * 1.031, h: asExif.h }), null, 'nenhuma combina');
     assert.equal(croppedOrientation(orientation, { width: 300, height: 301 }, cut, { w: 180, h: 240 }), null, 'as duas combinam');
-    assert.equal(croppedOrientation(orientation, LYING, { ...cut, turned: true }, asExif), null, 'girada no Word');
   }
-  assert.equal(croppedOrientation(1, LYING, { ...cut, turned: true }, { w: 1, h: 9 }), 1, 'sem orientação, não há dúvida');
+  assert.equal(croppedOrientation(1, LYING, cut, { w: 1, h: 9 }), 1, 'sem orientação, não há dúvida');
 });
 
 test('posição do recorte: na dúvida, só vale o que mostraria o mesmo pedaço nas duas', () => {

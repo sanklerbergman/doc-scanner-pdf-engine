@@ -4,7 +4,7 @@ import { readDocx, DocxError } from './docx.js';
 import { layoutDocument } from './layout.js';
 import { textWidth } from './fonts.js';
 import { readJpegInfo } from './pdf.js';
-import { cleanJpeg, readOrientation, withoutOrientation, orientationInBox, orientationMatrix } from './jpeg-clean.js';
+import { cleanJpeg, readOrientation, withoutOrientation, orientationInBox, orientationMatrix, composeOrientation } from './jpeg-clean.js';
 import { croppedOrientation, cropRegion, hasOrientation } from './image-crop.js';
 import { t, plural } from './i18n.js';
 
@@ -43,7 +43,7 @@ export async function openDocument(file) {
 }
 
 const MAX_IMAGE_SIDE = 2400; // imagens convertidas (PNG, GIF…) não precisam passar disso no PDF
-const REDRAWN_QUALITY = 0.92; // foto virada pelo EXIF ou imagem recortada: redesenhada no tamanho original
+const REDRAWN_QUALITY = 0.92; // imagem virada (EXIF ou Word) ou recortada: redesenhada no tamanho original
 
 // Um recorte, uma variante: a mesma imagem pode aparecer inteira num lugar e recortada noutro.
 const variantKey = ({ image, crop }) => JSON.stringify([image, crop]);
@@ -54,6 +54,8 @@ const variantKey = ({ image, crop }) => JSON.stringify([image, crop]);
 // Foto com orientação no EXIF: a posição depende da caixa de cada item, então a mesma foto pode ter duas variantes.
 // Imagem recortada no Word (#60): cada recorte é outra variante, só com os pixels que aparecem. A parte cortada não
 // entra nem no JPEG nem no bitmap; recorte que não dá para seguir deixa só aquele item de fora.
+// Giro e espelhamento do Word (#63): entram depois da posição e do recorte, nos pixels. A caixa do item já é a da imagem
+// girada; a posição da foto se decide pela caixa sem giro (item.turn).
 // Cada variante só é feita se algum item usar, e os itens que a dividem levam o mesmo objeto (pdf.js junta por ele).
 async function prepareImages(images, items) {
   const out = new Map();
@@ -64,14 +66,17 @@ async function prepareImages(images, items) {
       const source = await openImage(image);
       const variants = new Map();
       for (const item of used) {
-        const { crop } = item;
-        const orientation = crop
-          ? croppedOrientation(source.orientation, source.bitmap, crop, item)
-          : orientationInBox(source.orientation, source.bitmap, item);
-        const key = crop ? `${orientation} ${variantKey(item)}` : orientation;
+        const { crop, turn } = item;
+        const box = turn ?? item;
+        const placed = crop
+          ? croppedOrientation(source.orientation, source.bitmap, crop, box)
+          : orientationInBox(source.orientation, source.bitmap, box);
+        const orientation = placed && composeOrientation(placed, turn?.orientation ?? 1);
+        // O recorte vale na posição de antes do giro: com outra posição, as mesmas frações são outro pedaço.
+        const key = crop ? `${orientation} ${placed} ${variantKey(item)}` : orientation;
         if (!variants.has(key)) {
           variants.set(key, crop
-            ? await cropVariant(source, orientation, crop).catch((err) => console.warn(`Imagem recortada ${path} ficou de fora:`, err.message))
+            ? await cropVariant(source, orientation, crop, placed).catch((err) => console.warn(`Imagem recortada ${path} ficou de fora:`, err.message))
             : await makeVariant(source, orientation));
         }
         if (variants.get(key)) out.set(item, variants.get(key));
@@ -105,24 +110,26 @@ async function openImage({ bytes, type }) {
   }
   // Fora do JPEG, o giro do EXIF fica por conta do navegador: não dá para saber onde o recorte cai (cropVariant).
   const unsure = hasOrientation(bytes, type);
-  return { bitmap: await createImageBitmap(new Blob([source], { type })), jpeg, orientation, unsure };
+  return { bitmap: await createImageBitmap(new Blob([source], { type })), jpeg, orientation, unsure, photo: type === 'image/jpeg' };
 }
 
 // Imagem na posição pedida: os bytes para o PDF e o bitmap da prévia, sempre iguais um ao outro.
-async function makeVariant({ bitmap, jpeg }, orientation) {
+async function makeVariant({ bitmap, jpeg, photo }, orientation) {
   if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap };
-  const options = { orientation, quality: REDRAWN_QUALITY, preview: true };
+  const options = { orientation, quality: REDRAWN_QUALITY, preview: true, maxSide: photo ? Infinity : MAX_IMAGE_SIDE };
   try {
     return await drawJpeg(bitmap, options);
-  } catch {
+  } catch (err) {
+    if (!photo) throw err;
     return drawJpeg(bitmap, { ...options, maxSide: MAX_IMAGE_SIDE }); // maior que o canvas deste aparelho
   }
 }
 
 // Só o pedaço que aparece da imagem, com a sobra do recorte negativo em branco.
-async function cropVariant({ bitmap, jpeg, unsure }, orientation, crop) {
-  if (unsure || !orientation) throw new Error('o arquivo não diz em que posição o recorte foi feito');
-  const region = cropRegion(bitmap, crop, orientation);
+// placed: a posição em que o recorte foi feito; orientation: a final, com o giro do Word.
+async function cropVariant({ bitmap, jpeg, unsure }, orientation, crop, placed) {
+  if (unsure || !placed) throw new Error('o arquivo não diz em que posição o recorte foi feito');
+  const region = cropRegion(bitmap, crop, placed);
   if (!region) throw new Error('o recorte não deixa nenhum pixel');
   const { x, y, w, h, frame } = region;
   // Copia o pedaço 1:1 antes de qualquer redução: a suavização não alcança os pixels cortados.

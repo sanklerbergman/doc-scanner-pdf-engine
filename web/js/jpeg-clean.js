@@ -450,6 +450,27 @@ export function orientationInBox(orientation, photo, box) {
   return Math.abs(shape - stored) < Math.abs(shape + stored) ? 1 : orientation;
 }
 
+// Giro horário e espelhamento feitos no Word (#63), como orientações: só há 8 posições possíveis.
+const TURNS = [1, 6, 3, 8]; // 0, 90, 180 e 270 graus
+const linear = (orientation) => orientationMatrix(orientation, 0, 0).matrix.slice(0, 4);
+
+/** Orientação que dá o mesmo que aplicar a primeira e, sobre o resultado, a segunda. */
+export function composeOrientation(first, second) {
+  const [a, b, c, d] = linear(first);
+  const [A, B, C, D] = linear(second);
+  const both = [A * a + C * b, B * a + D * b, A * c + C * d, B * c + D * d].join();
+  return [1, 2, 3, 4, 5, 6, 7, 8].find((orientation) => linear(orientation).join() === both);
+}
+
+/**
+ * O que o Word faz com a imagem, como orientação: espelha e depois gira no sentido horário.
+ * @param {number} degrees múltiplo de 90
+ */
+export function turnOrientation(degrees, flipH, flipV) {
+  const flip = flipH ? (flipV ? 3 : 2) : flipV ? 4 : 1;
+  return composeOrientation(flip, TURNS[(((degrees / 90) % 4) + 4) % 4]);
+}
+
 /**
  * Matriz do canvas (setTransform) que põe na posição do EXIF uma foto desenhada como gravada, e o tamanho final.
  * @returns {{matrix: number[], width: number, height: number}}

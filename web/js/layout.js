@@ -6,8 +6,9 @@
 // - {type: 'text', x, y, text, font, size, color, wordSpacing, rise}, com y na linha de base;
 // - {type: 'line', x1, x2, y, width, color} (horizontal, sublinhado e tachado) ou {x1, y1, x2, y2, ...} (bordas);
 // - {type: 'rect', x, y, w, h, color}, fundo de célula de tabela;
-// - {type: 'image', image, x, y, w, h, crop?}, com image = caminho da imagem no .docx (document.js põe os bytes) e
-//   crop = recorte feito no Word (image-crop.js).
+// - {type: 'image', image, x, y, w, h, crop?, turn?}, com image = caminho da imagem no .docx (document.js põe os bytes),
+//   crop = recorte e turn = giro e espelhamento feitos no Word (image-crop.js); x, y, w e h já são os da imagem
+//   girada.
 import { pdfFont, textWidth, winAnsiCode } from './fonts.js';
 import { t } from './i18n.js';
 
@@ -89,7 +90,7 @@ function pieces(block, columnWidth, ctx) {
     else if (run.tab) out.push({ kind: 'tab', style });
     else if (run.image) {
       const scale = Math.min(1, room / run.width);
-      out.push({ kind: 'image', image: run.image, crop: run.crop, width: run.width * scale, height: run.height * scale, style });
+      out.push({ kind: 'image', image: run.image, crop: run.crop, turn: run.turn, width: run.width * scale, height: run.height * scale, style });
     } else if (run.float) out.push({ kind: 'float', float: run.float });
     else if (run.field) addText(sanitize(fields[run.field] ?? run.text ?? '', missing), style);
     else addText(sanitize(run.text, missing), style);
@@ -256,7 +257,7 @@ function finishLine(raw, block, available, start) {
     if (part.kind === 'tab' || part.kind === 'image') {
       // Tabulação sublinhada é a "linha para preencher" dos formulários: vira só o sublinhado.
       if (part.kind === 'tab' && part.style.underline) spans.push({ x, text: '', style: part.style, width: part.width });
-      if (part.kind === 'image') images.push({ x, image: part.image, crop: part.crop, width: part.width, height: part.height });
+      if (part.kind === 'image') images.push({ x, image: part.image, crop: part.crop, turn: part.turn, width: part.width, height: part.height });
       span = null;
       x += part.width;
       continue;
@@ -277,7 +278,8 @@ function finishLine(raw, block, available, start) {
 // ---------- Desenho ----------
 // frame: a página em que a linha está ({width, height, margin}), para posicionar as imagens flutuantes.
 
-// Posição de uma imagem flutuante, pela âncora do Word (página, margem ou parágrafo).
+// Posição de uma imagem flutuante, pela âncora do Word (página, margem ou parágrafo). Ela vale para a caixa sem giro
+// (float.extent, quando há giro), e a imagem gira em torno do centro dela.
 function floatBox(float, frame, paragraphTop, columnLeft) {
   const axis = (spec, size, pageSize, marginStart, marginEnd, near) => {
     const [origin, room] = spec.relative === 'page' ? [0, pageSize]
@@ -288,13 +290,14 @@ function floatBox(float, frame, paragraphTop, columnLeft) {
     return origin + (spec.offset ?? 0);
   };
   const { margin } = frame;
+  const { width, height } = float.extent ?? float;
   return {
-    x: axis(float.h, float.width, frame.width, margin.left, margin.right, columnLeft),
-    y: axis(float.v, float.height, frame.height, margin.top, margin.bottom, paragraphTop),
+    x: axis(float.h, width, frame.width, margin.left, margin.right, columnLeft) + (width - float.width) / 2,
+    y: axis(float.v, height, frame.height, margin.top, margin.bottom, paragraphTop) + (height - float.height) / 2,
   };
 }
 
-const cropped = ({ crop }) => (crop ? { crop } : {});
+const changes = ({ crop, turn }) => ({ ...(crop && { crop }), ...(turn && { turn }) });
 
 function emitLine(items, line, left, top, frame, paragraphTop) {
   const baseline = top + line.baseline;
@@ -313,11 +316,11 @@ function emitLine(items, line, left, top, frame, paragraphTop) {
     if (style.strike && text.trim()) rule(-0.3);
   }
   for (const image of line.images) {
-    items.push({ type: 'image', image: image.image, x: left + image.x, y: baseline - image.height, w: image.width, h: image.height, ...cropped(image) });
+    items.push({ type: 'image', image: image.image, x: left + image.x, y: baseline - image.height, w: image.width, h: image.height, ...changes(image) });
   }
   for (const float of line.floats) {
     const { x, y } = floatBox(float, frame, paragraphTop, left);
-    items.push({ type: 'image', image: float.image, x, y, w: float.width, h: float.height, ...cropped(float) });
+    items.push({ type: 'image', image: float.image, x, y, w: float.width, h: float.height, ...changes(float) });
   }
 }
 
