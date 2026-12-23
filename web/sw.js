@@ -24,6 +24,7 @@ const APP_FILES = [
   './js/filter-worker.js',
   './js/pix.js',
   './js/document.js',
+  './js/jpeg-clean.js',
   './js/docx.js',
   './js/layout.js',
   './js/fonts.js',

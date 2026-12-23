@@ -4,6 +4,7 @@ import { readDocx, DocxError } from './docx.js';
 import { layoutDocument } from './layout.js';
 import { textWidth } from './fonts.js';
 import { readJpegInfo } from './pdf.js';
+import { cleanJpeg, readOrientation, withoutOrientation, orientationInBox, orientationMatrix } from './jpeg-clean.js';
 import { t, plural } from './i18n.js';
 
 // Erros com mensagem pronta para mostrar (arquivo antigo, corrompido, com senha, grande demais).
@@ -22,14 +23,14 @@ export async function openDocument(file) {
     if (err instanceof RangeError) throw new DocxError(err.message); // documento com páginas demais
     throw err;
   }
-  const images = await prepareImages(doc.images);
+  const images = await prepareImages(doc.images, layout.pages.flatMap((page) => page.items.filter((item) => item.type === 'image')));
   // Cada imagem da página leva os bytes do JPEG (para o PDF) e a imagem pronta para desenhar (miniatura).
   // A que não deu para abrir sai da página e entra no aviso.
   const failed = new Set();
   for (const page of layout.pages) {
     page.items = page.items.filter((item) => {
       if (item.type !== 'image') return true;
-      const image = images.get(item.image);
+      const image = images.get(item);
       if (!image) { failed.add(item.image); return false; }
       item.jpeg = image.jpeg;
       item.bitmap = image.bitmap;
@@ -41,39 +42,87 @@ export async function openDocument(file) {
 }
 
 const MAX_IMAGE_SIDE = 2400; // imagens convertidas (PNG, GIF…) não precisam passar disso no PDF
+const ORIENTED_QUALITY = 0.92; // foto virada pelo EXIF: redesenhada no tamanho original
 
-// JPEG em RGB ou cinza entra no PDF como está; o resto (PNG, GIF, WebP, BMP, JPEG em CMYK) é convertido
-// em JPEG pelo canvas, com fundo branco no lugar da transparência.
-async function prepareImages(images) {
+// A imagem de cada item, sem nada além do que se vê (#55). JPEG em RGB ou cinza entra no PDF sem recompressão, só com
+// os metadados fora (jpeg-clean.js); o resto (PNG, GIF, WebP, BMP, JPEG em CMYK ou com estrutura inesperada) é
+// convertido em JPEG pelo canvas, com fundo branco no lugar da transparência.
+// Foto com orientação no EXIF: a posição depende da caixa de cada item, então a mesma foto pode ter duas variantes.
+// Cada variante só é feita se algum item usar, e os itens que a dividem levam o mesmo objeto (pdf.js junta por ele).
+async function prepareImages(images, items) {
   const out = new Map();
-  for (const [path, { bytes, type }] of images) {
+  for (const [path, image] of images) {
+    const used = items.filter((item) => item.image === path);
+    if (!used.length) continue;
     try {
-      const bitmap = await createImageBitmap(new Blob([bytes], { type }));
-      let jpeg = null;
-      if (type === 'image/jpeg') {
-        const { components } = readJpegInfo(bytes);
-        if (components === 1 || components === 3) jpeg = bytes;
+      const source = await openImage(image);
+      const variants = new Map();
+      for (const item of used) {
+        const orientation = orientationInBox(source.orientation, source.bitmap, item);
+        if (!variants.has(orientation)) variants.set(orientation, await makeVariant(source, orientation));
+        out.set(item, variants.get(orientation));
       }
-      if (!jpeg) {
-        const scale = Math.min(1, MAX_IMAGE_SIDE / Math.max(bitmap.width, bitmap.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-        canvas.width = canvas.height = 0;
-        if (!blob) throw new Error('falha ao converter');
-        jpeg = new Uint8Array(await blob.arrayBuffer());
-      }
-      out.set(path, { jpeg, bitmap });
+      if (!variants.has(1)) source.bitmap.close();
     } catch (err) {
       console.warn(`Imagem ${path} ficou de fora:`, err.message);
     }
   }
   return out;
+}
+
+// Abre a imagem como está gravada. O bitmap nunca sai de bytes com orientação no EXIF: os navegadores não concordam
+// sobre girar ou não, e aqui o giro é sempre do app (makeVariant).
+// jpeg: os bytes limpos, quando podem ir para o PDF sem recompressão; senão, null.
+async function openImage({ bytes, type }) {
+  let source = bytes;
+  let jpeg = null;
+  let orientation = 1;
+  if (type === 'image/jpeg') {
+    const exif = readOrientation(bytes);
+    ({ orientation } = exif);
+    try {
+      source = cleanJpeg(bytes);
+      const { components } = readJpegInfo(source);
+      if (components === 1 || components === 3) jpeg = source;
+    } catch (err) {
+      console.warn('Imagem redesenhada:', err.message);
+      source = withoutOrientation(bytes, exif.offsets);
+    }
+  }
+  return { bitmap: await createImageBitmap(new Blob([source], { type })), jpeg, orientation };
+}
+
+// Imagem na posição pedida: os bytes para o PDF e o bitmap da prévia, sempre iguais um ao outro.
+async function makeVariant({ bitmap, jpeg }, orientation) {
+  if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap };
+  const options = { orientation, quality: ORIENTED_QUALITY, preview: true };
+  try {
+    return await drawJpeg(bitmap, options);
+  } catch {
+    return drawJpeg(bitmap, { ...options, maxSide: MAX_IMAGE_SIDE }); // maior que o canvas deste aparelho
+  }
+}
+
+async function drawJpeg(bitmap, { orientation = 1, maxSide = Infinity, quality, preview = false }) {
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const { matrix, width, height } = orientationMatrix(orientation, w, h);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  try {
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.setTransform(...matrix);
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (!blob) throw new Error('falha ao converter');
+    return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null };
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
 }
 
 function list(items) {
