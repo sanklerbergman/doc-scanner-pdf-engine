@@ -193,15 +193,15 @@ export function turnedBox(orientation, extent, own) {
 }
 
 /**
- * A caixa de uma imagem recortada e girada (em qualquer ângulo) serve para achar a posição da foto? Só se tiver a
- * proporção do a:ext, o tamanho sem giro. Há programas que gravam no wp:extent a caixa já girada, e tomá-la pela
- * caixa sem giro escolheria a posição errada e mostraria a parte cortada.
+ * A caixa de uma imagem recortada deixa dúvida sobre a posição da foto? Sim, se não tiver a proporção do a:ext, o
+ * tamanho sem giro: há programas que gravam no wp:extent a caixa já girada, e tomá-la pela caixa sem giro escolheria a
+ * posição errada e mostraria a parte cortada. Sem a:ext, só há dúvida quando a imagem está girada (em qualquer ângulo).
  * @param {{attrs: Record<string, string>} | undefined} xfrm
  * @param {{width: number, height: number}} own a:ext
  * @param {{width: number, height: number, turn?: {w: number, h: number}}} box a de turnedBox
  */
 export function boxIsUnsure(xfrm, own, box) {
-  if (Number(xfrm?.attrs.rot ?? 0) === 0) return false;
+  if (!(own.width > 0 && own.height > 0)) return Number(xfrm?.attrs.rot ?? 0) !== 0;
   const { w, h } = box.turn ?? { w: box.width, h: box.height };
-  return !(Math.abs(Math.log(own.width / own.height) - Math.log(w / h)) <= SAME_SHAPE); // sem a:ext, NaN: não serve
+  return Math.abs(Math.log(own.width / own.height) - Math.log(w / h)) > SAME_SHAPE;
 }

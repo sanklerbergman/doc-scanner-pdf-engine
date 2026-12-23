@@ -310,7 +310,7 @@ test('recorte com giro: ângulo torto segue a mesma comparação, e a caixa que 
   }
 });
 
-test('recorte com giro e a caixa que não bate com o a:ext: a foto fica de fora em vez de mostrar a parte cortada', async () => {
+test('recorte e a caixa que não bate com o a:ext: a foto fica de fora em vez de mostrar a parte cortada', async () => {
   const photo = photoSeenAs(WHOLE, 6, { gps: 'MARCA-CORTE' });
   const [w, h] = [96, 144]; // sem giro, a caixa do pedaço que aparece
   const around = (degrees) => {
@@ -327,7 +327,7 @@ test('recorte com giro e a caixa que não bate com o a:ext: a foto fica de fora 
     return { notes, items: imagesOf(pages), shown: (await pdfImages(pdf)).flat() };
   };
   const out = {
-    '60 graus, trocado': [60, [h, w], [w, h]], '88 graus, a caixa em volta': [88, around(88), [w, h]], '90 graus, trocado com 2%': [90, [h * 1.02, w], [w, h]],
+    'sem giro, trocado': [0, [h, w], [w, h]], '60 graus, trocado': [60, [h, w], [w, h]], '88 graus, a caixa em volta': [88, around(88), [w, h]], '90 graus, trocado com 2%': [90, [h * 1.02, w], [w, h]],
     '60 graus, sem a:ext': [60, [w, h]], '90 graus, sem a:ext': [90, [w, h]],
   };
   for (const [label, args] of Object.entries(out)) {
@@ -336,7 +336,7 @@ test('recorte com giro e a caixa que não bate com o a:ext: a foto fica de fora 
   }
   const kept = {
     '60 graus, iguais': [[60, [w, h], [w, h]], VIEW, [w, h]], '90 graus, iguais': [[90, [w, h], [w, h]], clockwise(VIEW), [h, w]],
-    '90 graus, trocado exato': [[90, [h, w], [w, h]], clockwise(VIEW), [h, w]], 'sem giro, sem a:ext': [[0, [w, h]], VIEW, [w, h]],
+    '90 graus, trocado exato': [[90, [h, w], [w, h]], clockwise(VIEW), [h, w]], 'sem giro, iguais': [[0, [w, h], [w, h]], VIEW, [w, h]], 'sem giro, sem a:ext': [[0, [w, h]], VIEW, [w, h]],
   };
   for (const [label, [args, view, size]] of Object.entries(kept)) {
     const { notes, items: [item], shown } = await openCrop(...args);
@@ -347,8 +347,10 @@ test('recorte com giro e a caixa que não bate com o a:ext: a foto fica de fora 
   }
   // Recorte que mostra o mesmo pedaço nas duas posições: não há o que errar.
   const even = '<a:srcRect l="12500" t="12500" r="12500" b="12500"/>';
-  const { notes, shown } = await openCrop(60, [h, w], [w, h], even);
-  assert.deepEqual([notes, shown.length], [[], 1]);
+  for (const [degrees, fill] of [[60, even], [0, even], [0, '']]) { // e a imagem sem recorte não muda
+    const { notes, shown } = await openCrop(degrees, [h, w], [w, h], fill);
+    assert.deepEqual([notes, shown.length], [[], 1], `${degrees} graus, ${fill}`);
+  }
 });
 
 test('giro com número grande demais: sem giro, e o documento abre', async () => {
