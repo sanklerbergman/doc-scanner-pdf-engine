@@ -5,34 +5,52 @@
 // da página, incluindo connect-src 'none' (mesmo truque do Worker dos filtros, em imaging.js). WebAssembly e
 // XFA ficam desligados e os scripts do PDF nunca rodam.
 import * as pdfjs from '../vendor/pdfjs/pdf.min.js';
-import { MISSED } from './pdf-warnings.js';
+import { MISSED, PING } from './pdf-warnings.js';
+
+// Sem WebAssembly, o PDF.js abre JBIG2, CCITT e JPEG 2000 com os decodificadores em JavaScript desta pasta.
+const DECODERS = new URL('./pdfjs-decoders/', import.meta.url).href;
 
 let started = false;
 let port; // o worker, para o PDF.js
+let ping; // pergunta se o worker responde
+let answered = true;
+let loaded = false; // já mandou a primeira mensagem
+let dropWorker; // encerra o worker preso: o que esperava por ele falha, e o próximo desenho usa um novo
 let failed; // rejeita se o módulo do worker não carregar
 function startWorker() {
   if (started) return;
   started = true;
   const url = new URL('../vendor/pdfjs/pdf.worker.min.js', import.meta.url).href;
   const warnings = new URL('./pdf-warnings.js', import.meta.url).href;
-  const entry = new Blob([`import { reportMissedImages } from ${JSON.stringify(warnings)}; import ${JSON.stringify(url)}; reportMissedImages();`], { type: 'text/javascript' });
+  const entry = new Blob([`import { reportMissedImages, answerPings } from ${JSON.stringify(warnings)}; import ${JSON.stringify(url)}; reportMissedImages(); answerPings();`], { type: 'text/javascript' });
   const worker = new Worker(URL.createObjectURL(entry), { type: 'module' });
   // Se o módulo não carregar (sem rede e sem cache, por exemplo), o PDF.js esperaria o worker para sempre e a
   // leitura do PDF não terminaria. Assim, as leituras pendentes falham (a página aparece como cartão) e a
   // próxima tenta um worker novo. Depois da primeira mensagem, o worker carregou e o PDF.js cuida dos erros.
   failed = new Promise((_, reject) => {
-    const onError = (event) => {
-      event.preventDefault();
+    const drop = (message) => {
       worker.terminate();
       started = false;
       documents.clear();
-      reject(new Error('O worker do PDF.js não carregou.'));
+      reject(new Error(message));
     };
+    const onError = (event) => {
+      event.preventDefault();
+      drop('O worker do PDF.js não carregou.');
+    };
+    dropWorker = () => drop('O worker do PDF.js parou de responder.');
     worker.addEventListener('error', onError, { once: true });
     worker.addEventListener('message', () => worker.removeEventListener('error', onError), { once: true });
   });
   failed.catch(() => {});
-  worker.addEventListener('message', ({ data }) => { if (data?.type === MISSED) missed++; });
+  worker.addEventListener('message', ({ data }) => {
+    loaded = true;
+    if (data?.type === MISSED) missed++;
+    if (data?.type === PING) answered = true;
+  });
+  loaded = false;
+  answered = true;
+  ping = () => { answered = false; worker.postMessage({ type: PING }); };
   // O worker avisa tudo (pdf-warnings.js escolhe o que interessa); na tela, só os erros.
   port = new pdfjs.PDFWorker({ port: worker, verbosity: pdfjs.VerbosityLevel.WARNINGS });
 }
@@ -46,6 +64,7 @@ function load(key, bytes) {
       data: bytes.slice(), // o PDF.js transfere o buffer para o worker: manda uma cópia
       worker: port,
       useWasm: false,
+      wasmUrl: DECODERS,
       enableXfa: false,
       useSystemFonts: true,
       stopAtErrors: false,
@@ -73,6 +92,26 @@ function oneAtATime(run) {
   return job;
 }
 
+// Abrir uma imagem ocupa o worker inteiro. Se ele passar SILENCE verificações seguidas sem responder, está preso, e a página
+// fica sem desenho (cartão na lista, e nada de PDF se ela tiver de sair como imagem). Conta verificações, e não o relógio,
+// porque a aba em segundo plano para no meio.
+const CHECK = 5000;
+const SILENCE = 12;
+async function whileAnswering(run, every = CHECK) {
+  let silent = 0;
+  const timer = setInterval(() => {
+    if (!loaded) return; // baixando o arquivo dele, a rede pode ser lenta
+    silent = answered ? 0 : silent + 1;
+    if (answered) ping();
+    else if (silent >= SILENCE) dropWorker();
+  }, every);
+  try {
+    return await Promise.race([run(), failed]);
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 // Um nome dentro dos argumentos dos operadores (o desenho de um padrão leva os dele dentro).
 const mentions = (value, names, depth = 0) => (typeof value === 'string' ? names.has(value)
   : !!value && typeof value === 'object' && !ArrayBuffer.isView(value) && depth < 12
@@ -90,10 +129,14 @@ async function missesImage(page) {
  * @param {object} key identifica o PDF (o documento do pdf-reader)
  * @param {Uint8Array} bytes o arquivo inteiro
  * @param {number} index página, a partir de 0
- * @param {{maxSide: number, rotation?: number}} options rotation: giro extra pedido no app
+ * @param {{maxSide: number, rotation?: number, check?: number}} options rotation: giro extra pedido no app; check: de quanto em
+ *   quanto tempo (ms) ver se o worker responde
  * @returns {Promise<HTMLCanvasElement & {missing: boolean}>} missing: alguma imagem da página ficou fora do desenho
  */
-export const renderPdfPage = (...args) => oneAtATime(() => draw(...args));
+export const renderPdfPage = (key, bytes, index, options) => oneAtATime(() => {
+  startWorker();
+  return whileAnswering(() => draw(key, bytes, index, options), options.check);
+});
 
 async function draw(key, bytes, index, { maxSide, rotation = 0 }) {
   const doc = await load(key, bytes);
@@ -154,7 +197,12 @@ function tiltedBox(item, viewport, height) {
  * @returns {Promise<{items: Array<{str: string, x0: number, y0: number, x1: number, y1: number, family: string}>,
  *   width: number, height: number}>}
  */
-export async function pageTextItems(key, bytes, index, { fonts = false } = {}) {
+export function pageTextItems(key, bytes, index, options = {}) {
+  startWorker();
+  return Promise.race([readTextItems(key, bytes, index, options), failed]);
+}
+
+async function readTextItems(key, bytes, index, { fonts = false }) {
   const doc = await load(key, bytes);
   const page = await doc.getPage(index + 1);
   try {

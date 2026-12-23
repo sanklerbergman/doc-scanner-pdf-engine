@@ -270,6 +270,11 @@ class Context {
       data[p + 3] = Math.round(255 * under * (1 - alpha));
       return;
     }
+    if (this.globalCompositeOperation === 'source-in') { // só onde já tem desenho: a cor da máscara do PDF.js
+      [r, g, b].forEach((v, c) => { data[p + c] = v; });
+      data[p + 3] = Math.round(255 * under * alpha);
+      return;
+    }
     const out = alpha + under * (1 - alpha);
     if (!out) return;
     [r, g, b].forEach((v, c) => {

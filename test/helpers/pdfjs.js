@@ -2,7 +2,7 @@
 // no mesmo processo, e a tela, o canvas em software (canvas.js). Serve para olhar o que saiu desenhado, não a aparência.
 import { setMaxListeners } from 'node:events';
 import { makeCanvas } from './canvas.js';
-import { reportMissedImages } from '../../web/js/pdf-warnings.js';
+import { reportMissedImages, answerPings } from '../../web/js/pdf-warnings.js';
 
 const WORKER = '../../web/vendor/pdfjs/pdf.worker.min.js';
 
@@ -37,6 +37,11 @@ export function stopRenderer() {
   for (const worker of running) worker.terminate();
 }
 
+/** Os workers abertos param de receber mensagens, como quando um cálculo não termina. */
+export function freezeWorkers() {
+  for (const worker of running) worker.postMessage = () => {};
+}
+
 /** Prepara o Node e devolve o pdf-render.js. */
 export async function startRenderer() {
   extendContext();
@@ -66,6 +71,7 @@ export async function startRenderer() {
       port2.start();
       this.other = port2;
       reportMissedImages();
+      answerPings(port2);
       WorkerMessageHandler.initializeFromPort(port2);
     }
     postMessage(...args) { this.port.postMessage(...args); }

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 const dir = fileURLToPath(new URL('../web/js/', import.meta.url));
 
 test('os módulos do app não têm erro de sintaxe', () => {
-  const files = readdirSync(dir).filter((name) => name.endsWith('.js'));
+  const files = readdirSync(dir, { recursive: true }).filter((name) => name.endsWith('.js'));
   assert.ok(files.length > 30);
   const broken = [];
   for (const name of files) {

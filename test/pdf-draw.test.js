@@ -1,10 +1,17 @@
 // Imagem de uma página de PDF que não dá para desenhar (#68): o PDF.js só registra no console e desenha o resto; o app
-// precisa saber, para não gerar uma folha em branco no lugar do documento.
+// precisa saber, para não gerar uma folha em branco no lugar do documento. E as folhas escaneadas em JBIG2, CCITT e
+// JPEG 2000 saem desenhadas. test/fixtures/imagens: a mesma folha inventada de 140 x 200 em cada formato; folha.pbm é a origem.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { startRenderer, stopRenderer } from './helpers/pdfjs.js';
+import { startRenderer, stopRenderer, freezeWorkers } from './helpers/pdfjs.js';
+import { jpegOf, pixelsOf } from './helpers/canvas.js';
 import { makeRawPdf } from './helpers/pdf.js';
+import { buildPdf } from '../web/js/pdf.js';
+import { paintRedactions } from '../web/js/redact.js';
+import { guarded } from '../web/js/pdfjs-decoders/guard.js';
+import { pointsOf } from '../web/js/pdfjs-decoders/openjpeg_nowasm_fallback.js';
+import { unread } from '../web/js/pdfjs-decoders/jbig2_nowasm_fallback.js';
 import { requireDrawn } from '../web/js/drawn-page.js';
 import EN from '../web/js/i18n-en.js';
 
@@ -78,11 +85,6 @@ for (const [name, [filter, path]] of Object.entries(FORMATS)) {
     assert.equal((await draw(pdfWith({ Im0: { dict: `${GRAY} ${filter}`, data } }))).missing, true, 'imagem');
     assert.equal((await draw(pdfWith({ Im0: { dict: `/ImageMask true /BitsPerComponent 1 ${filter}`, data } }))).missing, true, 'máscara');
   });
-  test(`${name}: sem decodificador, falta a imagem`, async () => {
-    const data = file(`imagens/${path}`);
-    assert.equal((await draw(pdfWith({ Im0: { dict: `${GRAY} ${filter}`, data } }))).missing, true, 'imagem');
-    assert.equal((await draw(pdfWith({ Im0: { dict: `/ImageMask true /BitsPerComponent 1 ${filter}`, data } }))).missing, true, 'máscara');
-  });
 }
 
 test('a página que sai como imagem só vai para o PDF inteira, e a mensagem diz qual é ela', () => {
@@ -95,4 +97,158 @@ test('a página que sai como imagem só vai para o PDF inteira, e a mensagem diz
   }
   const key = message.replace('3', '{n}').replace('contrato.pdf', '{name}');
   assert.equal(EN[key], "Couldn't draw an image on page {n} (from {name}). The PDF wasn't created, so the image wouldn't come out blank. Remove that page and try again.");
+});
+
+// ---------- JBIG2, CCITT e JPEG 2000 ----------
+const FAX = (k, extra = '') => `/Filter /CCITTFaxDecode /DecodeParms << /K ${k} /Columns 140 /Rows 200 ${extra} >>`;
+const SCANS = {
+  'JBIG2': ['/Filter /JBIG2Decode', 'folha.jbig2'],
+  'CCITT grupo 4': [FAX(-1), 'folha.g4'],
+  'CCITT grupo 3 de uma dimensão': [FAX(0, '/EndOfLine true'), 'folha.g3'],
+  'CCITT grupo 3 de duas dimensões': [FAX(4, '/EndOfLine true'), 'folha.g32d'],
+};
+const scan = (name, dict = GRAY) => ({ dict: `${dict} ${SCANS[name][0]}`, data: file(`imagens/${SCANS[name][1]}`) });
+
+// A folha de origem: onde tem tinta. No PBM, 1 é preto, 18 bytes por linha.
+const paper = file('imagens/folha.pbm').slice(-18 * 200);
+const inkAt = (x, y) => (paper[y * 18 + (x >> 3)] >> (7 - (x & 7))) & 1;
+
+// Quantos pontos do desenho não batem com a origem; outside: só os de fora destas áreas (de 0 a 1).
+function mismatches({ width, height, data }, { inverted = false, outside = [], tint } = {}) {
+  assert.deepEqual([width, height], [140, 200]);
+  let wrong = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (outside.some((r) => x >= Math.floor(r.x0 * width) && x < Math.ceil(r.x1 * width) && y >= Math.floor(r.y0 * height) && y < Math.ceil(r.y1 * height))) continue;
+      const ink = !!inkAt(x, y) !== inverted;
+      const expected = ink ? tint ?? [0, 0, 0] : [255, 255, 255];
+      const p = (y * width + x) * 4;
+      if (expected.some((value, c) => Math.abs(data[p + c] - value) > 60)) wrong++;
+    }
+  }
+  return wrong;
+}
+
+test('a folha de origem tem tinta (sem isso as comparações não provam nada)', () => {
+  let ink = 0;
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 140; x++) ink += inkAt(x, y);
+  assert.ok(ink > 500 && ink < 14000, `${ink} pontos`);
+});
+
+for (const name of Object.keys(SCANS)) {
+  test(`${name}: o desenho é a folha de origem, sem trocar preto e branco`, async () => {
+    const seen = async (dict) => {
+      const canvas = await draw(pdfWith({ Im0: scan(name, dict) }));
+      assert.equal(canvas.missing, false);
+      return canvas;
+    };
+    assert.equal(mismatches(await seen(GRAY)), 0, 'imagem');
+    assert.equal(mismatches(await seen(`${GRAY} /Decode [1 0]`), { inverted: true }), 0, 'Decode [1 0]');
+    assert.equal(mismatches(await seen('/ImageMask true /BitsPerComponent 1')), 0, 'máscara');
+    assert.equal(mismatches(await seen('/ImageMask true /BitsPerComponent 1 /Decode [1 0]'), { inverted: true }), 0, 'máscara com Decode [1 0]');
+  });
+}
+
+test('CCITT com BlackIs1: os bits vêm ao contrário, e Decode [1 0] desvira', async () => {
+  const data = file('imagens/folha.g4');
+  const filter = FAX(-1, '/BlackIs1 true');
+  assert.equal(mismatches(await draw(pdfWith({ Im0: { dict: `${GRAY} ${filter}`, data } })), { inverted: true }), 0);
+  assert.equal(mismatches(await draw(pdfWith({ Im0: { dict: `${GRAY} /Decode [1 0] ${filter}`, data } }))), 0);
+  assert.equal(mismatches(await draw(pdfWith({ Im0: { dict: `/ImageMask true /BitsPerComponent 1 /Decode [1 0] ${filter}`, data } }))), 0);
+});
+
+const JPX = (path, dict = '') => ({ dict: `${dict} /Filter /JPXDecode`, data: file(`imagens/${path}`) });
+test('JPEG 2000: em cinza, em cor e com Decode [1 0]', async () => {
+  const gray = await draw(pdfWith({ Im0: JPX('folha.jp2') }));
+  assert.equal(gray.missing, false);
+  assert.equal(mismatches(gray), 0, 'cinza');
+  assert.equal(mismatches(await draw(pdfWith({ Im0: JPX('folha-cor.jp2') })), { tint: [200, 30, 60] }), 0, 'cor');
+  assert.equal(mismatches(await draw(pdfWith({ Im0: JPX('folha.jp2', '/ColorSpace /DeviceGray /Decode [1 0]') })), { inverted: true }), 0, 'Decode [1 0]');
+});
+
+const ALL = { ...Object.fromEntries(Object.keys(SCANS).map((name) => [name, scan(name)])), 'JPEG 2000': JPX('folha.jp2') };
+const latin1 = (bytes) => Buffer.from(bytes).toString('latin1');
+
+for (const [name, image] of Object.entries(ALL)) {
+  test(`${name} com tarja: a folha inteira vai para o PDF, menos o que está sob a tarja`, async () => {
+    const canvas = await draw(pdfWith({ Im0: image }));
+    const redactions = [{ x0: 0.05, y0: 0.4, x1: 0.9, y1: 0.55 }];
+    let under = 0;
+    for (let y = 80; y < 110; y++) for (let x = 7; x < 126; x++) under += inkAt(x, y);
+    assert.ok(under > 50, 'tem tinta sob a tarja');
+    paintRedactions(canvas.getContext('2d'), redactions, canvas.width, canvas.height);
+    const jpeg = jpegOf(canvas);
+    const pdf = buildPdf([{ jpeg, width: 140, height: 200, box: { x: 0, y: 0, w: 140, h: 200 } }]);
+    const at = latin1(pdf).indexOf(latin1(jpeg.slice(0, 21)));
+    const saved = pixelsOf(pdf.slice(at, at + jpeg.length));
+    assert.equal(mismatches(saved, { outside: redactions }), 0, 'fora da tarja');
+    for (let y = 80; y < 110; y++) for (let x = 7; x < 126; x++) assert.equal(saved.data[(y * 140 + x) * 4], 0, 'sob a tarja, só a cor dela');
+    assert.ok(!latin1(pdf).includes(latin1(image.data.slice(40, 80))), 'a imagem original não vai junto');
+  });
+  test(`${name} como carimbo numa página com desenho: os dois aparecem`, async () => {
+    const canvas = await draw(pdfWith({ Im0: JPEG, Im1: image }, [['Im1']], '0 0 1 rg 100 5 30 20 re f'));
+    assert.equal(canvas.missing, false);
+    assert.equal(mismatches(canvas, { outside: [{ x0: 0.7, y0: 0.85, x1: 0.95, y1: 1 }] }), 0, 'o carimbo');
+  });
+}
+
+test('depois de uma imagem estragada, a próxima do mesmo formato sai desenhada', async () => {
+  for (const [name, image] of Object.entries(ALL)) {
+    const broken = { ...image, data: image.data.slice(0, 12).fill(0) };
+    const bytes = pdfWith({ Im0: broken, Im1: image }, [['Im0'], ['Im1']]);
+    const key = {};
+    assert.equal((await draw(bytes, 0, key)).missing, true, name);
+    const next = await draw(bytes, 1, key);
+    assert.equal(next.missing, false, name);
+    assert.equal(mismatches(next), 0, name);
+  }
+});
+
+test('imagem que declara um tamanho enorme é recusada antes de pedir a memória', async () => {
+  const { data } = scan('JBIG2');
+  const bytes = pdfWith({ Im0: { dict: `${GRAY} /Filter /JBIG2Decode`, data } });
+  const text = latin1(bytes).replace('/Width 140 /Height 200', '/Width 90000 /Height 90000');
+  assert.equal((await draw(Buffer.from(text, 'latin1'))).missing, true);
+});
+
+test('o tamanho do JPEG 2000 sai do arquivo dele, e a leitura reduzida conta menos', () => {
+  const data = file('imagens/folha-cor.jp2');
+  assert.equal(pointsOf([0, data.length, 0, 0, 0, 0], data), 140 * 200 * 3);
+  assert.equal(pointsOf([0, data.length, 0, 0, 0, 1], data), (140 * 200 * 3) / 4);
+  assert.equal(pointsOf([0, 5, 0, 0, 0, 0], data.slice(0, 5)), 0);
+});
+
+test('CCITT ilegível sai todo preto do decodificador: conta como imagem que falta; folha preta de verdade, não', () => {
+  const page = (blackIs1) => [0, 0, 10, 40, -1, 0, 0, blackIs1];
+  const black = new Uint8Array(80); // 10 pontos por linha: 2 bytes, com 6 bits de sobra
+  const real = new Uint8Array(6).fill(0xff);
+  assert.equal(unread('_ccitt_decode', page(0), new Uint8Array(50), black), true);
+  assert.equal(unread('_ccitt_decode', page(0), real, black), false);
+  assert.equal(unread('_ccitt_decode', page(0), new Uint8Array(50), black.with(3, 0x40)), false, 'um ponto branco');
+  assert.equal(unread('_ccitt_decode', page(0), new Uint8Array(50), black.with(3, 0x3f)), true, 'só a sobra');
+  assert.equal(unread('_ccitt_decode', page(1), new Uint8Array(50), new Uint8Array(80).fill(0xff)), true);
+  assert.equal(unread('_jbig2_decode', page(0), new Uint8Array(50), black), false);
+});
+
+test('decodificador que quebra no meio é trocado por um novo', async () => {
+  let made = 0;
+  const load = async () => ({ default: async () => { const id = ++made; return { _malloc: () => 1, writeArrayToMemory() {}, _d() { if (id === 1) throw new Error('memória'); this.imageData = id; } }; } });
+  const decoder = await guarded(load, { _d: ([size]) => size }, 100)({});
+  assert.equal(typeof decoder._malloc, 'function');
+  assert.throws(() => decoder._d(101), /grande demais/);
+  assert.throws(() => decoder._d(NaN), /grande demais/);
+  assert.equal(made, 1, 'a recusa pelo tamanho não troca nada');
+  assert.throws(() => decoder._d(100), /memória/);
+  await new Promise((resolve) => { setTimeout(resolve); });
+  decoder._d(100);
+  assert.equal(decoder.imageData, 2);
+});
+
+test('worker preso: a página fica sem desenho em vez de esperar para sempre, e a próxima usa um novo', async () => {
+  const bytes = pdfWith({ Im0: scan('JBIG2') });
+  const key = {};
+  assert.equal(mismatches(await draw(bytes, 0, key)), 0);
+  freezeWorkers();
+  await assert.rejects(render(key, bytes, 0, { maxSide: 200, check: 2 }), /parou de responder/);
+  assert.equal(mismatches(await draw(bytes, 0, key)), 0);
 });
