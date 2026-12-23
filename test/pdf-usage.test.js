@@ -428,18 +428,8 @@ test('conferência de um PDF do app: sem o limite de páginas dos arquivos de fo
   assert.match(app, /openPdf\(bytes, \{ \.\.\.tools\.OWN_LIMITS/);
 });
 
-test('aba aberta antes da atualização: o módulo novo não pede ao leitor antigo o que ele não tem', async () => {
-  // O que o pdf-reader.js e o inflate.js da 5.13.1 exportavam: a aba pode ter um deles na memória.
-  const before = {
-    './pdf-reader.js': ['PdfError', 'PDF_LIMITS', 'PdfName', 'PdfRef', 'PdfString', 'PdfStream', 'PdfDict', 'Keyword', 'isName', 'textString', 'Parser',
-      'unpredict', 'openPdf', 'DROPPED_KEYS', 'NAME_MAPS', 'keptEntries', 'formatNumber', 'formatName', 'formatString', 'copyPages'],
-    './inflate.js': ['inflate', 'InflateError'],
-  };
-  const source = readFileSync(new URL('../web/js/pdf-usage.js', import.meta.url), 'utf8');
-  for (const [, names, from] of source.matchAll(/^(?:import|export) \{([^}]+)\} from '([^']+)'/gm)) {
-    for (const name of names.split(',').map((each) => each.trim())) assert.ok(before[from]?.includes(name), `${name}, de ${from}`);
-  }
-  // Um documento aberto pelo leitor antigo não tem a leitura do uso: a compressão só não acha o que diminuir.
+test('documento aberto pelo leitor de antes da 5.13.2, sem a leitura do uso: nada para diminuir, e nenhum conflito', async () => {
+  // Está na aba aberta antes da atualização (os nomes que os módulos novos pedem: open-tab.test.js).
   const doc = await shared();
   delete doc.usage;
   delete doc.unreadable;
