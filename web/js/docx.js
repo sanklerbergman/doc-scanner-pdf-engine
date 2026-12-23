@@ -10,6 +10,7 @@
 // metadados (docProps: autor, empresa, datas) nem são lidos.
 import { openZip, ZipError } from './zip.js';
 import { parseXml, elements, element, XmlError } from './xml.js';
+import { boxIsUnsure, pictureCrop, pictureTurn, turnedBox, vmlCrop, vmlTurn, UNREADABLE } from './image-crop.js';
 import { t } from './i18n.js';
 
 export class DocxError extends Error {}
@@ -22,6 +23,7 @@ const NAMESPACES = {
   mc: 'http://schemas.openxmlformats.org/markup-compatibility/2006',
   v: 'urn:schemas-microsoft-com:vml',
   wp: 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing',
+  pic: ['http://schemas.openxmlformats.org/drawingml/2006/picture', 'http://purl.oclc.org/ooxml/drawingml/picture'],
   rel: 'http://schemas.openxmlformats.org/package/2006/relationships',
 };
 
@@ -598,18 +600,25 @@ async function read(bytes, limits) {
     }
     const container = element(node, 'wp:inline') ?? element(node, 'wp:anchor');
     const extent = element(container, 'wp:extent');
-    const width = emu(extent?.attrs.cx);
-    const height = emu(extent?.attrs.cy);
-    const target = ctx.rels.get(find(node, 'a:blip')?.attrs['r:embed']); // r:link (imagem externa) nunca é seguido
-    if (!target || !(width > 0) || !(height > 0)) {
+    const sizeOf = (node) => ({ width: emu(node?.attrs.cx), height: emu(node?.attrs.cy) });
+    const { width, height } = sizeOf(extent);
+    const fill = find(node, 'pic:blipFill');
+    const target = ctx.rels.get(find(fill, 'a:blip')?.attrs['r:embed']); // r:link (imagem externa) nunca é seguido
+    const crop = pictureCrop(fill);
+    if (!target || !(width > 0) || !(height > 0) || crop === UNREADABLE) {
       notes.images++;
       return;
     }
     imagePaths.add(target);
+    const xfrm = element(find(node, 'pic:spPr'), 'a:xfrm');
+    const own = sizeOf(element(xfrm, 'a:ext'));
+    const box = turnedBox(pictureTurn(xfrm), { width, height }, own);
+    const image = { image: target, ...box, ...(crop && { crop: boxIsUnsure(xfrm, own, box) ? { ...crop, unsure: true } : crop }) };
     if (container?.name === 'wp:anchor') {
-      out.push({ ...props, float: { image: target, width, height, h: anchorPosition(element(container, 'wp:positionH')), v: anchorPosition(element(container, 'wp:positionV')) } });
+      // extent: a caixa que a âncora posiciona; a imagem girada fica no centro dela.
+      out.push({ ...props, float: { ...image, ...(image.turn && { extent: { width, height } }), h: anchorPosition(element(container, 'wp:positionH')), v: anchorPosition(element(container, 'wp:positionV')) } });
     } else {
-      out.push({ ...props, image: target, width, height });
+      out.push({ ...props, ...image });
     }
   }
 
@@ -659,10 +668,12 @@ async function read(bytes, limits) {
         case 'w:object': {
           const data = find(child, 'v:imagedata');
           const target = data && ctx.rels.get(data.attrs['r:id']);
-          const { width, height } = vmlSize(find(child, 'v:shape')?.attrs.style);
-          if (target && width > 0 && height > 0) {
+          const style = find(child, 'v:shape')?.attrs.style;
+          const { width, height } = vmlSize(style);
+          const crop = data && vmlCrop(data);
+          if (target && width > 0 && height > 0 && crop !== UNREADABLE) {
             imagePaths.add(target);
-            out.push({ ...props, image: target, width, height });
+            out.push({ ...props, image: target, ...turnedBox(vmlTurn(style), { width, height }), ...(crop && { crop }) });
           } else if (data) notes.images++;
           else notes.shapes++;
           break;
