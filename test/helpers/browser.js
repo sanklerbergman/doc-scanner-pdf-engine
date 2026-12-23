@@ -28,7 +28,7 @@ export function orient({ width: W, height: H, data }, orientation) {
 }
 
 // Orientação pelo campo 0x0112 (tipo 3, quantidade 1), sem usar o leitor do app.
-function orientationOf(bytes) {
+export function orientationOf(bytes) {
   const raw = Buffer.from(bytes).toString('latin1');
   const found = /Exif\0\0(?:MM[^]*?\x01\x12\0\x03\0\0\0\x01\0([^])|II[^]*?\x12\x01\x03\0\x01\0\0\0([^])\0)/.exec(raw);
   const value = found ? (found[1] ?? found[2]).charCodeAt(0) : 1;

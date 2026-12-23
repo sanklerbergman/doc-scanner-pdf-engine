@@ -11,7 +11,7 @@ import { inkFromStrokes } from '../../web/js/edit-shapes.js';
 import { storeImage, rubricFromStrokes } from '../../web/js/edit-media.js';
 import { textEdit } from '../../web/js/edit-text.js';
 import { lineFromDrag, watermarkEdit } from '../../web/js/edit-marks.js';
-import { startApp } from './app.js';
+import { startApp, openJpeg } from './app.js';
 import { stopRenderer } from './pdfjs.js';
 import { makeRawPdf } from './pdf.js';
 import { makeDocx, p, drawing } from './docx.js';
@@ -77,6 +77,7 @@ function readCanvas({ width, height, data }) {
 }
 const LEFTOVER = [{ text: SECRET, x0: 0.14, y0: 0.2, x1: 0.5, y1: 0.26, baseline: 0.25, size: 0.05, last: true }];
 export const isRed = (r, g, b) => r > 150 && g < 90 && b < 90;
+export const isYellow = (r, g, b) => r > 170 && g > 170 && b < 100; // a parte que o recorte do Word tirou
 const isGreen = (r, g, b) => r < 90 && g > 130 && b < 90; // o texto do Editar que a pessoa escreveu
 
 export const said = () => app.find('#status').textContent;
@@ -92,7 +93,7 @@ const TEXTS = [[SECRET, 40, 100, RED], [OPEN, 40, 330, [0, 0, 0]]];
 export const SMALL = 'Total 1.234,56 a pagar em 12 parcelas iguais'; // letra 11, com letras estreitas ao lado de largas
 const FIELD = 'Nome: ____________________';
 // Com smooth, um trecho de foto sem borda nenhuma, de 200 a 260: a cor só muda aos poucos, 60 níveis em 60 pontos.
-function scan(form = false, smooth = false) {
+export function scan(form = false, smooth = false) {
   const { canvas, ctx } = blankPage(PAGE, 3);
   ctx.font = '20px Helvetica';
   for (const [text, x, y, color] of TEXTS) { ctx.fillStyle = `rgb(${color.join(' ')})`; ctx.fillText(text, x, y); }
@@ -204,6 +205,7 @@ export async function contents(bytes, password = null) {
   let text = Buffer.from(bytes).toString('latin1');
   let red = 0;
   let green = 0;
+  let yellow = 0;
   let images = 0;
   for (const num of doc.entries.keys()) {
     const value = doc.object(num);
@@ -213,14 +215,15 @@ export async function contents(bytes, password = null) {
     text += Buffer.from(data).toString('latin1');
     if (value.dict.get('Subtype')?.value !== 'Image') continue;
     images++;
-    const rgba = filter === 'DCTDecode' ? pixelsOf(data).data : null;
+    const rgba = filter === 'DCTDecode' ? (await openJpeg(data)).data : null;
     if (rgba) for (let q = 0; q < rgba.length; q += 4) green += rgba[q] < 90 && rgba[q + 1] > 130 && rgba[q + 2] < 90;
+    if (rgba) for (let q = 0; q < rgba.length; q += 4) yellow += isYellow(rgba[q], rgba[q + 1], rgba[q + 2]);
     if (rgba) for (let q = 0; q < rgba.length; q += 4) red += isRed(rgba[q], rgba[q + 1], rgba[q + 2]);
     else for (let q = 0; q + 2 < data.length; q += 3) red += isRed(data[q], data[q + 1], data[q + 2]);
   }
   const has = (word) => [word, Buffer.from(word).toString('hex'), Buffer.from(word, 'utf16le').swap16().toString('latin1'), Buffer.from(word, 'utf16le').swap16().toString('hex')]
     .some((form) => text.toLowerCase().includes(form.toLowerCase()));
-  return { has, red, green, images, jpeg: text.includes('/DCTDecode') };
+  return { has, red, green, yellow, images, jpeg: text.includes('/DCTDecode') };
 }
 
 // ---------- As edições ----------
