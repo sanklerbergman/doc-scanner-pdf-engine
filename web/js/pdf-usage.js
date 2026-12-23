@@ -1,4 +1,4 @@
-// O que as páginas de um PDF usam de verdade (#58). Um PDF guarda listas de recursos (imagens, formulários, fontes,
+// O que as páginas de um PDF usam (#58). Um PDF guarda listas de recursos (imagens, formulários, fontes,
 // padrões…) que várias páginas podem dividir: estar na lista não quer dizer que a página mostra. Aqui, o conteúdo de
 // cada página é lido (sem ser desenhado), e só conta o nome que ele chama: a cópia (copyPages, em pdf-reader.js), a
 // compressão (pdf-compress.js) e a conferência final (unusedObjects) usam a mesma leitura. Vale também por dentro dos
@@ -479,7 +479,7 @@ function walker(doc, on) {
     const own = value.get('Resources') ?? resources;
     const list = doc.resolve(own);
     if (list instanceof PdfDict && value.has('Resources')) on.role(list, 'resources');
-    // As letras ficam todas, como o mapa de letras das outras fontes; de cada uma, só o que ela chama.
+    // De cada letra, conta o que ela chama.
     const letters = doc.resolve(value.get('CharProcs'));
     if (letters instanceof PdfDict) {
       for (const item of letters.values()) {

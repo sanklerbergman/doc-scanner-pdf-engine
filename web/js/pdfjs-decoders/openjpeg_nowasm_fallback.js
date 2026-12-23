@@ -10,4 +10,6 @@ export function pointsOf(args, bytes) {
   const [right, bottom, left, top] = [6, 10, 14, 18].map((offset) => view.getUint32(offset));
   return ((right - left) * (bottom - top) * view.getUint16(38)) / 4 ** (args[5] ?? 0);
 }
-export default guarded(() => import('../../vendor/pdfjs/openjpeg_nowasm_fallback.js'), { _jp2_decode: pointsOf }, 150e6);
+// Uma folha A4 em cores a 600 dpi são 104 milhões, com 1,3 GB na memória: aparelho com até 4 GB para antes disso.
+const LIMIT = (globalThis.navigator?.deviceMemory ?? 8) <= 4 ? 60e6 : 150e6;
+export default guarded(() => import('../../vendor/pdfjs/openjpeg_nowasm_fallback.js'), { _jp2_decode: pointsOf }, LIMIT);

@@ -305,8 +305,10 @@ export default {
   'As tarjas e as edições da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The redactions and edits on page {n} were removed because the crop changed: mark them again.',
   'As tarjas da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The redactions on page {n} were removed because the crop changed: mark them again.',
   'As edições da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The edits on page {n} were removed because the crop changed: make them again.',
-  'Arraste sobre o que esconder. O que fica sob a tarja é apagado, não só coberto. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.': 'Drag over what to hide. What is under the redaction is erased, not just covered. This page is from a PDF: with a redaction, it comes out as an image, and its text is no longer selectable.',
+  'Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.': 'Drag over what to hide. This page is from a PDF: with a redaction, it comes out as an image, and its text is no longer selectable.',
   'Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.': 'Drag over what to hide. What is under the redaction is erased from the PDF, not just covered.',
+  'Página {page}: {n} tarja.': 'Page {page}: {n} redaction.',
+  'Página {page}: {n} tarjas.': 'Page {page}: {n} redactions.',
   'Página {page}: {n} tarja. O que está embaixo vai ser apagado do PDF.': 'Page {page}: {n} redaction. What is underneath will be erased from the PDF.',
   'Página {page}: {n} tarjas. O que está embaixo vai ser apagado do PDF.': 'Page {page}: {n} redactions. What is underneath will be erased from the PDF.',
   'Página {page}: sem tarjas.': 'Page {page}: no redactions.',
@@ -509,6 +511,9 @@ export default {
     'Redaction {n}, {color}, with the text "{text}": arrow keys move it, Shift and arrow keys resize it, Delete removes it',
   'Tarja {n}, {color}: as setas movem, Shift e setas mudam o tamanho, Delete remove':
     'Redaction {n}, {color}: arrow keys move it, Shift and arrow keys resize it, Delete removes it',
+  'Tarja branca.': 'White redaction.',
+  'Se o texto for mais comprido, a tarja cresce para a direita.': 'If the text is longer, the redaction grows to the right.',
+  'Para a letra ficar menor, deixe a tarja mais baixa.': 'For smaller letters, make the redaction shorter.',
   'Tarja branca: o que fica embaixo é apagado do mesmo jeito, mas quem recebe o PDF não vê que algo foi tirado.':
     'White redaction: what is underneath is erased all the same, but whoever gets the PDF cannot see that something was removed.',
   'Tarja preta.': 'Black redaction.',

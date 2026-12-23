@@ -1,5 +1,5 @@
-// Cada PDF gerado leva só o que as páginas dele mostram (#58): imagens, blocos de texto, fontes, padrões e máscaras de uma
-// lista de recursos dividida entre as páginas. A busca é nos objetos todos do arquivo, usados ou não, descompactados:
+// Lista de recursos dividida entre as páginas (#58): o PDF gerado leva as imagens, os blocos de texto, as fontes, os
+// padrões e as máscaras que as páginas dele chamam. A busca é nos objetos todos do arquivo, usados ou não, descompactados:
 // "Copiar texto" e a lista de imagens de um leitor não mostram o que ficou sem uso.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

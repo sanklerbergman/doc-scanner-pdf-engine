@@ -2,6 +2,8 @@
 // ou uma folha enorme, derrubaria a aba no celular. Aqui, a imagem acima do limite é recusada antes de começar, e o app fica
 // sabendo como de qualquer imagem que não abre (pdf-warnings.js).
 
+const LARGE = 8e6; // pontos: a memória pedida por uma imagem destas não fica presa no decodificador
+
 /**
  * @param {() => Promise<{default: (options: object) => Promise<object>}>} load o arquivo do decodificador
  * @param {Object<string, (args: any[], bytes: Uint8Array) => number>} sizes função que decodifica → pontos que ela vai abrir
@@ -14,7 +16,7 @@ export function guarded(load, sizes, limit, unread = () => false) {
   return async (options) => {
     let decoder = await (await load()).default(options);
     let input;
-    // Depois de uma falha no meio (falta de memória), a memória dele não serve mais: a próxima imagem usa um novo.
+    // A memória do decodificador só cresce, e depois de uma falha no meio não serve mais: a próxima imagem usa um novo.
     const renew = async () => { decoder = await (await load()).default(options); };
     return new Proxy({}, {
       get(_, name) {
@@ -31,6 +33,7 @@ export function guarded(load, sizes, limit, unread = () => false) {
             renew().catch(() => {});
             throw err;
           }
+          if (points > LARGE) renew().catch(() => {});
           if (unread(name, args, input, decoder.imageData)) throw new Error('nada para ler na imagem');
           return result;
         };

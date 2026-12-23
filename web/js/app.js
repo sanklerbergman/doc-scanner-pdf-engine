@@ -1079,7 +1079,7 @@ const viewer = setupViewer({
   },
   renderPlain: (page) => (isPhoto(page) ? photoForRedaction(page) : renderProcessed(page, { redact: false })),
   redactHint: (page) => (page.kind === 'pdf'
-    ? t('Arraste sobre o que esconder. O que fica sob a tarja é apagado, não só coberto. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
+    ? t('Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
     : t('Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.')),
   async saveRedactions(page, list) {
     // Tarja marcada "Repetir em todas as páginas" (#37): cópia no mesmo lugar em cada outra página, sem repetir uma que
@@ -1111,7 +1111,8 @@ const viewer = setupViewer({
       ? t('Esta página vai sair como imagem, sem texto. Para o texto continuar pesquisável, ligue o OCR nos ajustes.')
       : '';
     announce(`${list.length
-      ? plural(list.length, 'Página {page}: {n} tarja. O que está embaixo vai ser apagado do PDF.', 'Página {page}: {n} tarjas. O que está embaixo vai ser apagado do PDF.', { page: index })
+      ? page.kind === 'pdf' ? plural(list.length, 'Página {page}: {n} tarja.', 'Página {page}: {n} tarjas.', { page: index })
+        : plural(list.length, 'Página {page}: {n} tarja. O que está embaixo vai ser apagado do PDF.', 'Página {page}: {n} tarjas. O que está embaixo vai ser apagado do PDF.', { page: index })
       : t('Página {page}: sem tarjas.', { page: index })}${also}${noText ? ` ${noText}` : ''}`);
     return noText;
   },
@@ -1951,16 +1952,16 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       : (useOcr ? (hides ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR.', { pages: pagesText }))
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }));
-    // O que o app ainda não garante (#54): a nota, e o carimbo que fica de fora.
+    // O que o app ainda não garante (#54): a nota, e os carimbos que ficam de fora.
     const pending = pendingNotes(list, groups, extras);
-    const covered = !redacted.length ? '' : t('Tarjas conferidas: não sobrou texto embaixo delas.');
+    const covered = !redacted.length || !pending.redactions ? '' : t('Tarjas conferidas: não sobrou texto embaixo delas.');
     // O cartão mostra o que foi conferido de verdade, como carimbo, e os avisos; o leitor de tela ouve tudo uma vez só,
     // pela região de aviso (que fica escondida na tela com o sucesso: o cartão já diz).
     const checks = [
       // Sem assinatura nem PDF/A, o PDF não leva metadado nenhum (pdf.js); assinado, leva o certificado e a hora,
       // e o PDF/A leva a identificação do padrão (XMP).
       !signer && !pdfa && pending.metadata && t('Sem metadados'),
-      redacted.length && t('Tarjas conferidas: nada sob elas'),
+      redacted.length && pending.redactions && t('Tarjas conferidas: nada sob elas'),
       password && t('Protegido com senha (AES-256)'),
       signer && t('Assinado por {name}', { name: signer.name }),
       pdfa && 'PDF/A-2b',
@@ -2150,9 +2151,8 @@ async function checkRedactions(bytes, sources, built, file, files) {
 }
 
 /**
- * Conferência do arquivo pronto, já assinado ou com senha: tudo o que está nele é usado por alguma página (ou é o que o
- * próprio app põe), e nenhuma leva, das páginas de origem que ficaram de fora, mais do que mostra. Vale para todo PDF
- * que o app monta.
+ * Conferência do arquivo pronto, já assinado ou com senha: procura nele objeto que nenhuma página usa (unusedObjects) e
+ * página copiada que devia ter virado imagem (hiddenLeft). Achou, o PDF não sai. Vale para todo PDF que o app monta.
  * @param {Array<object>} sources por PDF de origem, as páginas copiadas dele e as escondidas (hiddenLeft, em pdf-view.js)
  */
 async function checkContents(bytes, password, sources) {

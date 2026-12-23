@@ -17,7 +17,6 @@ Este é um projeto de comunidade, mantido no tempo livre: não há recompensa em
 - Um PDF entregue como "assinado" sem que a assinatura confira.
 - Uma assinatura acrescentada a um PDF que já existe que mude o original ou faça uma assinatura anterior deixar de valer.
 - Texto ou imagem que estava sob uma tarja chegando ao PDF gerado (selecionável, escondido ou recuperável de qualquer forma) ou ao texto copiado da página.
-- Um PDF gerado levando algo que nenhuma página dele mostra, como a imagem ou o texto de uma página que ficou de fora.
 - O texto reconhecido pelo OCR ou copiado de uma página indo para o console, ficando guardado ou saindo do aparelho, ou indo para a área de transferência sem a pessoa tocar em "Copiar texto".
 - Dados achados pela busca de dados para tarjar indo para o console, ficando guardados ou saindo do aparelho.
 - A senha de um PDF (a digitada para abrir ou a escolhida para proteger) saindo do aparelho, ficando guardada ou aparecendo no console, ou um PDF "protegido com senha" que abre sem ela.
@@ -49,7 +48,6 @@ This is a community project, maintained in spare time: there is no cash reward, 
 - A PDF delivered as "signed" without the signature checking out.
 - A signature appended to an existing PDF that changes the original or makes an earlier signature stop being valid.
 - Text or image that was under a redaction reaching the generated PDF (selectable, hidden or recoverable in any way) or the text copied from the page.
-- A generated PDF carrying something that none of its pages shows, such as the image or text of a page that was left out.
 - Text recognized by OCR or copied from a page going to the console, being kept or leaving the device, or going to the clipboard without the person tapping "Copy text".
 - Data found by the find-data-to-redact search going to the console, being kept or leaving the device.
 - A PDF password (the one typed to open it or the one chosen to protect it) leaving the device, being kept or showing up in the console, or a "password-protected" PDF that opens without it.

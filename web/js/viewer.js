@@ -111,6 +111,9 @@ export function setupViewer({
   const redactBoxes = $('#redact-boxes');
   const redactPreview = $('#redact-preview');
   const redactActions = $('#viewer-redact-actions');
+  // Aviso fixo do Tarjar em página de PDF (#54), à vista também no Substituir e no Trocar texto. A página
+  // da versão anterior não tem o elemento.
+  const redactNote = $('#redact-note') ?? {};
   const redactAdd = $('#redact-add');
   const redactUndo = $('#redact-undo');
   const redactApply = $('#redact-apply');
@@ -203,6 +206,7 @@ export function setupViewer({
     cropActions.hidden = true;
     redact.hidden = true;
     redactActions.hidden = true;
+    redactNote.hidden = true;
     toggleAdjust(false);
     closeTextPanel(false);
     zoom.detach(redact);
@@ -528,6 +532,9 @@ export function setupViewer({
     if (mine !== token) return;
     redact.hidden = false;
     redactActions.hidden = false;
+    redactNote.hidden = page.kind !== 'pdf';
+    if (redactNote.hidden) redactActions.removeAttribute('aria-describedby');
+    else redactActions.setAttribute('aria-describedby', 'redact-note');
     hint.textContent = redactHint(page);
     zoom.attach({
       surface: redact, base: redactBase, resized: () => {}, cancel: cancelDrawing,
@@ -817,7 +824,7 @@ export function setupViewer({
         showOptions();
       }
       hint.textContent = markColor === 'white'
-        ? t('Tarja branca: o que fica embaixo é apagado do mesmo jeito, mas quem recebe o PDF não vê que algo foi tirado.')
+        ? (page.kind === 'pdf' ? t('Tarja branca.') : t('Tarja branca: o que fica embaixo é apagado do mesmo jeito, mas quem recebe o PDF não vê que algo foi tirado.'))
         : t('Tarja preta.');
     });
   }
@@ -825,7 +832,10 @@ export function setupViewer({
   // Escrever por cima: o painel abre com o texto da tarja selecionada.
   // A tarja do Trocar texto (com o tamanho da letra do original) tem outro título, outra explicação e seletor de letra.
   const isSwap = isSwapMark;
-  const textNoteFor = (mark) => (isSwap(mark)
+  // Em página de PDF, só a parte da medida: o que o app ainda não garante está no aviso fixo (redactNote).
+  const textNoteFor = (mark) => (page.kind === 'pdf' ? (isSwap(mark)
+    ? t('Se o texto for mais comprido, a tarja cresce para a direita.')
+    : t('Para a letra ficar menor, deixe a tarja mais baixa.')) : isSwap(mark)
     ? t('O texto original sai do PDF, e este vai no lugar, com a letra do mesmo tamanho. Se ele for mais comprido, a tarja cresce para a direita.')
     : t('O que está embaixo da tarja é apagado do PDF, e este texto vai no lugar, do maior tamanho que cabe nela. Para a letra ficar menor, deixe a tarja mais baixa.'));
   function openTextPanel() {
@@ -1436,6 +1446,7 @@ export function setupViewer({
     redactImage.removeAttribute('src');
     redact.hidden = true;
     redactActions.hidden = true;
+    redactNote.hidden = true;
     toggleAdjust(false);
     closeTextPanel(false);
     zoom.detach(redact);

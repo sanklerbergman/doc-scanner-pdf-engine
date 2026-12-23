@@ -1,11 +1,11 @@
 // O que cada página de um PDF deixa ver dos objetos que divide com outras (#58). Uma imagem, um bloco ou um conteúdo
 // pode aparecer só em parte numa página (recorte, margem, folha dividida), e a cópia leva o objeto inteiro. Quando a
-// outra página que usa o mesmo objeto não vai para o arquivo, ou vai como imagem, a que fica só pode ser copiada se já
-// mostra tudo o que a outra mostrava dele. Senão, ou na dúvida, ela também sai como imagem.
+// outra página que usa o mesmo objeto não vai para o arquivo, ou vai como imagem, as duas são comparadas: a que fica é
+// copiada se já mostra o que a outra mostrava dele; se não, ou na dúvida, ela também sai como imagem.
 //
 // As páginas não são desenhadas: o conteúdo é lido (pdf-usage.js) acompanhando a posição (cm, Matrix) e os recortes
-// (W, W*, BBox, CropBox e MediaBox). Recorte que não é um retângulo reto, máscara, transparência total, padrão e letra
-// Type3 contam como dúvida. O mesmo objeto é reconhecido pelos bytes, porque pode estar gravado mais de uma vez.
+// (W, W*, BBox, CropBox e MediaBox). Recorte que não é um retângulo reto, máscara, transparência total, padrão e texto
+// usado como recorte contam como dúvida. O mesmo objeto é reconhecido pelos bytes, porque pode estar gravado mais de uma vez.
 import { PdfDict, PdfName, PdfStream, isName } from './pdf-reader.js';
 import { readContent, numberAt, decodeContent, pageContents, flattenAnnotations, current, conflicting, breather, sameBytes } from './pdf-usage.js';
 
@@ -17,6 +17,8 @@ const SLACK = 1; // folga na borda, em pontos: arredondamento de quem gerou o PD
 const MAX_DENSITY = 60; // pixels por ponto: mais que isso, a imagem está encolhida demais para ser vista
 const MAX_PLACES = 50000; // desenhos por página
 const MAX_DEPTH = 24;
+const CLEAR = 0.02; // transparência que não deixa ver nada
+const HIDDEN_TEXT = 3; // a partir deste modo (Tr), o texto não aparece ou vira recorte
 
 // ---------- Contas ----------
 
@@ -132,52 +134,68 @@ class Viewer {
       all[ends[i] - 1] = 10;
     });
 
-    let state = { ctm: IDENTITY, upper: ALL, sure: ALL, clip: 0, masked: false, clear: false };
+    let state = { ctm: IDENTITY, upper: ALL, sure: ALL, clip: 0, mode: 0, masked: false, clear: false, hazy: false };
     const stack = [];
     let path = []; // pontos do caminho, já na posição
     let shape = 0; // resumo do caminho, para saber se dois recortes são iguais
     let curved = false;
+    let broken = false; // o caminho tem um pulo: os quatro cantos não estão ligados
     let pending = false; // W: vale depois do operador que termina o caminho
     let textClip = false;
+    let loose = false; // Q sem o q dele
     const places = [];
     const parts = [];
     let part = null;
     const enter = () => { // o stream seguinte começa: guarda a posição e o recorte de agora
-      part = { stream: streams[parts.length], ...state, paints: false };
+      const doubt = state.masked || state.clear;
+      const look = state.mode >= HIDDEN_TEXT ? mix(1, state.mode) : 0;
+      part = { stream: streams[parts.length], ...state, sure: doubt ? null : state.sure, hazy: state.hazy || doubt, paints: false, look };
       parts.push(part);
     };
     enter();
     const add = (kind, stream, extra = {}) => {
       if (places.length >= MAX_PLACES) throw new Error('desenhos demais');
-      const doubt = state.masked || state.clear || !!extra.doubt;
-      places.push({ kind, stream, lists, ...state, sure: doubt ? null : state.sure, matrix: IDENTITY, ...extra, part: parts.length - 1 });
+      // Máscara, transparência total, padrão e texto como recorte: não dá para saber o que aparece (hazy).
+      const doubt = state.masked || state.clear || !!extra.doubt || (kind === 'form' && state.mode >= HIDDEN_TEXT);
+      places.push({
+        kind, stream, lists, ...state, sure: doubt ? null : state.sure, hazy: state.hazy || (doubt && !(kind === 'letter' && !state.masked && !state.clear)),
+        matrix: IDENTITY, ...extra, part: parts.length - 1,
+      });
     };
     const point = (x, y) => {
       path.push(apply(state.ctm, x, y));
       shape = mix(mix(shape, x), y);
     };
+    const step = (op) => { shape = mix(shape, op.charCodeAt(0)); };
     const finish = () => {
       if (pending) {
         const rect = path.length ? boundsOf(path) : ALL;
-        const straight = path.length > 0 && !curved && isRect(path);
+        const straight = !curved && !broken && isRect(path);
         const clip = [state.clip, shape, ...state.ctm].reduce(mix);
         state = { ...state, upper: cross(state.upper, rect), sure: straight && state.sure ? cross(state.sure, rect) : null, clip };
       }
       path = [];
       shape = 0;
-      curved = pending = false;
+      curved = broken = pending = false;
     };
-    const setState = (name) => {
+    const setState = (name, at) => {
       const value = this.find('ExtGState', name, lists);
       if (!(value instanceof PdfDict)) return;
       const mask = doc.resolve(value.get('SMask'));
+      const alphas = ['ca', 'CA'].map((key) => doc.resolve(value.get(key)));
+      // O mesmo nome pode levar a máscaras diferentes em cada página: o que muda a vista entra no resumo do conteúdo.
+      const hides = mask instanceof PdfDict || alphas.some((alpha) => alpha < CLEAR);
+      if (hides || part.look) {
+        const group = mask instanceof PdfDict ? doc.resolve(mask.get('G')) : null;
+        const kind = mask instanceof PdfDict ? 2 + Number(isName(doc.resolve(mask.get('S')), 'Luminosity')) : Number(mask instanceof PdfName);
+        part.look = [at, kind, group instanceof PdfStream ? this.id(group) : 0, ...alphas.map((alpha) => (typeof alpha === 'number' ? Number(alpha < CLEAR) : 2))].reduce(mix, part.look);
+      }
       if (mask instanceof PdfDict) {
         state = { ...state, masked: true };
         const group = doc.resolve(mask.get('G'));
         if (group instanceof PdfStream) add('form', group, { doubt: true });
       } else if (mask instanceof PdfName) state = { ...state, masked: false };
-      const alpha = doc.resolve(value.get('ca'));
-      if (typeof alpha === 'number') state = { ...state, clear: alpha < 0.02 };
+      if (typeof alphas[0] === 'number') state = { ...state, clear: alphas[0] < CLEAR };
     };
     const setPattern = (name) => {
       const value = this.find('Pattern', name, lists);
@@ -209,35 +227,46 @@ class Viewer {
       const n = (k) => (k < operands.length ? numberAt(all, operands[operands.length - 1 - k]) : 0); // de trás para a frente
       switch (op) {
         case 'q': stack.push(state); break;
-        case 'Q': if (stack.length) state = stack.pop(); break;
+        case 'Q':
+          if (stack.length) state = stack.pop();
+          else loose = true;
+          break;
         case 'cm': state = { ...state, ctm: times([n(5), n(4), n(3), n(2), n(1), n(0)], state.ctm) }; break;
         case 're': {
+          step(op);
+          broken ||= path.length > 0;
           const [x, y, w, h] = [n(3), n(2), n(1), n(0)];
           point(x, y); point(x + w, y); point(x + w, y + h); point(x, y + h);
           break;
         }
-        case 'm': case 'l': point(n(1), n(0)); break;
-        case 'c': curved = true; point(n(5), n(4)); point(n(3), n(2)); point(n(1), n(0)); break;
-        case 'v': case 'y': curved = true; point(n(3), n(2)); point(n(1), n(0)); break;
-        case 'W': case 'W*': pending = true; break;
+        case 'm': step(op); broken ||= path.length > 0; point(n(1), n(0)); break;
+        case 'l': step(op); broken ||= !path.length; point(n(1), n(0)); break;
+        case 'h': step(op); break;
+        case 'c': step(op); curved = true; point(n(5), n(4)); point(n(3), n(2)); point(n(1), n(0)); break;
+        case 'v': case 'y': step(op); curved = true; point(n(3), n(2)); point(n(1), n(0)); break;
+        case 'W': case 'W*': shape = mix(shape, op.length); pending = true; break;
         case 'n': finish(); break;
         case 'b': case 'B': case 'b*': case 'B*': case 'f': case 'F': case 'f*': case 's': case 'S':
           part.paints = true;
           finish();
           break;
-        case 'Tj': case 'TJ': case "'": case '"': case 'BI': part.paints = true; break;
+        case 'Tj': case 'TJ': case "'": case '"':
+          part.paints = true;
+          textClip ||= state.mode >= 4;
+          break;
+        case 'BI': part.paints = true; break;
         case 'sh': {
           part.paints = true;
           const shading = names.length ? this.find('Shading', names.at(-1), lists) : null;
           if (shading instanceof PdfStream) add('mesh', shading, { doubt: true });
           break;
         }
-        case 'Tr': if (n(0) >= 4) textClip = true; break;
+        case 'Tr': state = { ...state, mode: n(0) }; break; // o q guarda, e o Q devolve
         case 'ET': // o texto virou recorte
-          if (textClip) state = { ...state, sure: null, clip: mix(state.clip, at) };
+          if (textClip || state.mode >= 4) state = { ...state, sure: null, hazy: true, clip: mix(state.clip, at) };
           textClip = false;
           break;
-        case 'gs': if (names.length) setState(names.at(-1)); break;
+        case 'gs': if (names.length) setState(names.at(-1), at - (ends[parts.length - 2] ?? 0)); break;
         case 'Tf': if (names.length) setFont(names.at(-1)); break;
         case 'scn': case 'SCN': if (names.length) setPattern(names.at(-1)); break;
         case 'Do': {
@@ -252,7 +281,7 @@ class Viewer {
       }
     });
     while (parts.length < streams.length) enter();
-    return { parts, places };
+    return { parts, places, loose };
   }
 
   // Matrix e BBox de um bloco (ou de um padrão).
@@ -269,14 +298,15 @@ class Viewer {
     if (!this.blocks.has(stream)) this.blocks.set(stream, []);
     const found = this.blocks.get(stream).find((each) => key.length === each.key.length && key.every((list, i) => list === each.key[i]));
     if (found) return found;
-    const made = { key, places: [], paints: true, inside: 0 };
+    const made = { key, places: [], paints: true, look: 0, inside: 0 };
     this.blocks.get(stream).push(made);
     if (depth > MAX_DEPTH) throw new Error('blocos aninhados demais');
     const { parts, places } = await this.read([stream], lists);
     made.paints = parts[0].paints;
+    made.look = parts[0].look;
     made.places = places;
     for (const place of places) await this.identify(place, depth);
-    made.inside = places.reduce((hash, { id, inside }) => mix(mix(hash, id), inside), 1);
+    made.inside = places.reduce((hash, { id, inside }) => mix(mix(hash, id), inside), mix(1, made.look));
     return made;
   }
 
@@ -298,7 +328,9 @@ class Viewer {
       const own = stream.dict.get('Resources');
       const page = lists.at(-1);
       place.block = await this.block(stream, kind === 'letter' ? lists : own ? [own, page] : lists, depth + 1);
-      place.inside = place.block.inside;
+      // O mesmo desenho com outro limite ou outra posição (BBox, Matrix) mostra outra coisa.
+      const { matrix, box } = kind === 'letter' ? { matrix: IDENTITY, box: ALL } : this.frame(stream);
+      place.inside = [...matrix, ...box].reduce((hash, v) => mix(hash, Math.round(v * 1000)), place.block.inside);
     }
   }
 
@@ -331,11 +363,14 @@ class Viewer {
     const roots = [];
     const streams = pageContents(doc, index);
     if (streams.length) {
-      const { parts, places } = await this.read(streams, [list]);
+      const { parts, places, loose } = await this.read(streams, [list]);
+      roots.loose = loose;
       const nodes = [];
       for (const part of parts) {
         const node = this.node({ ...part, id: this.id(part.stream), inside: 0, matrix: IDENTITY }, outer, ALL);
         node.paints = part.paints;
+        node.look = part.look;
+        node.inside = mix(1, part.look);
         node.part = true;
         nodes.push(node);
         roots.push(node);
@@ -357,17 +392,19 @@ class Viewer {
   }
 
   // Um objeto numa posição: o que aparece dele, nas medidas dele.
-  node({ id, inside, matrix, ctm, upper, sure, clip }, outer, extent) {
+  node({ id, inside, matrix, ctm, upper, sure, clip, hazy }, outer, extent) {
     const straight = isStraight(outer.ctm);
     const inPage = {
       ctm: times(times(matrix, ctm), outer.ctm),
       upper: cross(outer.upper, upper === ALL ? ALL : mapRect(upper, outer.ctm)),
       sure: !outer.sure || !sure ? null : sure[2] >= HUGE && sure[0] <= -HUGE && sure[3] >= HUGE && sure[1] <= -HUGE ? outer.sure
         : straight ? cross(outer.sure, mapRect(sure, outer.ctm)) : null,
-      clip: mix(outer.clip, clip),
+      // O recorte foi lido nas medidas do bloco: a posição do bloco faz parte dele.
+      clip: mix(clip ? outer.ctm.reduce((hash, v) => mix(hash, Math.round(v * 1000)), outer.clip) : outer.clip, clip),
+      hazy: !!outer.hazy || !!hazy,
     };
     const back = inverse(inPage.ctm);
-    const node = { id, inside, paints: true, nodes: [], place: inPage, extent, shown: null, sure: null, slack: [0, 0] };
+    const node = { id, inside, look: 0, letter: !!outer.letter, paints: true, nodes: [], place: inPage, extent, shown: null, sure: null, slack: [0, 0] };
     if (!back || isEmpty(inPage.upper)) return node; // não aparece nada
     const scale = [Math.hypot(inPage.ctm[0], inPage.ctm[1]), Math.hypot(inPage.ctm[2], inPage.ctm[3])];
     node.slack = scale.map((s, k) => Math.min(SLACK / s, (extent[k + 2] - extent[k]) * 0.04));
@@ -395,8 +432,9 @@ class Viewer {
       if (tiny) node.sure = null;
       node.masked = place.inside !== 0;
       for (const mask of place.masks) if (mask instanceof PdfStream) out.push({ ...node, id: this.id(mask), inside: 0 });
-    } else if (kind === 'letter') node.paints = false; // as letras ficam como as das outras fontes; só contam os objetos que elas chamam
+    } else if (kind === 'letter') node.paints = false; // a letra é da fonte; o que conta é o que ela chama
     else if (isBlock) node.paints = place.block.paints;
+    if (place.block) node.look = place.block.look;
     out.push(node);
     if (!place.block) return;
     // Por dentro, o recorte do bloco (BBox) também vale.
@@ -406,7 +444,9 @@ class Viewer {
       ...node.place,
       upper: cross(node.place.upper, box),
       sure: place.sure === null || !node.place.sure || !(straight || frame.box === ALL) ? null : cross(node.place.sure, box),
-      clip: node.place.clip,
+      // Girado, o limite do bloco não é um retângulo reto, e upper não o distingue: entra no resumo do recorte.
+      clip: straight || frame.box === ALL ? node.place.clip : frame.box.reduce(mix, node.place.clip),
+      letter: node.letter || kind === 'letter',
     };
     for (const child of place.block.places) this.expand(child, inner, node.nodes, depth + 1);
   }
@@ -424,16 +464,20 @@ function isRect(points) {
 
 // ---------- Comparação entre páginas ----------
 
-// O mesmo desenho, na mesma posição e com o mesmo recorte: o que uma página mostra, a outra também mostra.
+// O mesmo desenho, na mesma posição e com o mesmo recorte: o que uma página mostra, a outra também mostra. "Não sei" dos
+// dois lados não é igual: é dúvida.
 function samePlace(a, b) {
   const near = (p, q, slack) => p === q || (!!p && !!q && p.every((v, i) => Math.abs(v - q[i]) <= slack));
-  return a.place.clip === b.place.clip && near(a.place.ctm, b.place.ctm, 0.01) && near(a.place.upper, b.place.upper, 0.05)
-    && near(a.place.sure, b.place.sure, 0.05);
+  return !a.place.hazy && !b.place.hazy && a.place.clip === b.place.clip && near(a.extent, b.extent, 0.05)
+    && near(a.place.ctm, b.place.ctm, 0.01) && near(a.place.upper, b.place.upper, 0.05) && near(a.place.sure, b.place.sure, 0.05);
 }
 
 function covers(mine, theirs) {
   if (theirs.unknown && !mine.paints) return true;
   if (mine.masked && mine.inside !== theirs.inside) return false;
+  if (mine.paints && mine.look !== (theirs.look ?? 0)) return false;
+  // Imagem chamada pela letra de uma fonte: vale a mesma fonte nas duas páginas, sem comparar a posição.
+  if (mine.letter && theirs.letter) return true;
   const wanted = theirs.unknown ? mine.extent : theirs.shown; // sem saber o que ela mostrava, só vale inteiro à vista
   return (mine.sure && holds(mine.sure, wanted, ...mine.slack)) || samePlace(mine, theirs);
 }
@@ -479,7 +523,8 @@ export async function partlyShown(kept, hidden, versions = []) {
     }
     if (!shared.size) continue;
     const roots = await other.page(index);
-    if (!roots) { out.add(index); continue; }
+    // Com Q sobrando, a cópia (que põe o conteúdo dentro de um q) não desenha igual à origem: sai como imagem.
+    if (!roots || (roots.loose && kept.doc === hidden.doc)) { out.add(index); continue; }
     const mine = new Map(); // objeto → os desenhos dele nesta página
     const collect = (nodes) => {
       for (const node of nodes) {
@@ -494,12 +539,12 @@ export async function partlyShown(kept, hidden, versions = []) {
       if (!node.shown) return true; // a outra página não mostra nada dele
       const places = mine.get(node.id);
       if (places) {
-        const key = `${node.id} ${node.inside} ${node.place.clip} ${node.place.ctm} ${node.shown}`;
+        const key = `${node.id} ${node.inside} ${node.look} ${node.letter} ${node.place.clip} ${node.place.ctm} ${node.shown}`;
         if (passed.has(key)) return true;
-        const good = places.filter((place) => covers(place, node));
-        if (!good.length && node.paints) return false;
-        // O mesmo bloco com as mesmas coisas dentro: o que ele mostra lá, mostra aqui.
-        if (good.some((place) => place.inside === node.inside)) {
+        let any = false;
+        const same = places.some((place) => (!any || place.inside === node.inside) && covers(place, node) && (any = true) && place.inside === node.inside);
+        if (!any && node.paints) return false;
+        if (same) {
           passed.add(key);
           return true;
         }
