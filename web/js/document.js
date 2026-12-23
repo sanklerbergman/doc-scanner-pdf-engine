@@ -46,7 +46,7 @@ const MAX_IMAGE_SIDE = 2400; // imagens convertidas (PNG, GIF…) não precisam 
 const REDRAWN_QUALITY = 0.92; // imagem virada (EXIF ou Word) ou recortada: redesenhada no tamanho original
 
 // Um recorte, uma variante: a mesma imagem pode aparecer inteira num lugar e recortada noutro.
-const variantKey = ({ image, crop }) => JSON.stringify([image, crop]);
+const variantKey = ({ image, crop }) => JSON.stringify([image, crop && [crop.l, crop.t, crop.r, crop.b]]);
 
 // A imagem de cada item, sem nada além do que se vê (#55). JPEG em RGB ou cinza entra no PDF sem recompressão, só com
 // os metadados fora (jpeg-clean.js); o resto (PNG, GIF, WebP, BMP, JPEG em CMYK ou com estrutura inesperada) é

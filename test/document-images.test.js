@@ -497,7 +497,7 @@ test('as 8 orientações com recorte: o pedaço que a caixa indica, ou a imagem 
         const stored = orient(whole, INVERSE[orientation]); // 96 × 64
         assertClose(await shown(...LYING), only(stored, 12, 4, 48, 32), `${label}, como gravada`);
         assert.equal(await shown(200, 200), undefined, `${label}: nenhuma combina`);
-        assertClose(await shown(...UPRIGHT, { ...srcRect(CROP), spPr: '<a:xfrm rot="10800000"/>' }), orient(VIEW, 3), `${label}: girada no Word`);
+        assertClose(await shown(...UPRIGHT, { ...srcRect(CROP), spPr: `<a:xfrm rot="10800000"><a:ext cx="${UPRIGHT[0] * 12700}" cy="${UPRIGHT[1] * 12700}"/></a:xfrm>` }), orient(VIEW, 3), `${label}: girada no Word`);
         assert.equal(await shown(200, 200, { ...srcRect(CROP), spPr: '<a:xfrm rot="10800000"/>' }), undefined, `${label}: girada e nenhuma combina`);
       }
       // O mesmo pedaço nas duas posições: sem dúvida.

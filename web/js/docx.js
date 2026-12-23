@@ -10,7 +10,7 @@
 // metadados (docProps: autor, empresa, datas) nem são lidos.
 import { openZip, ZipError } from './zip.js';
 import { parseXml, elements, element, XmlError } from './xml.js';
-import { pictureCrop, pictureTurn, turnedBox, vmlCrop, vmlTurn, UNREADABLE } from './image-crop.js';
+import { boxIsUnsure, pictureCrop, pictureTurn, turnedBox, vmlCrop, vmlTurn, UNREADABLE } from './image-crop.js';
 import { t } from './i18n.js';
 
 export class DocxError extends Error {}
@@ -611,7 +611,9 @@ async function read(bytes, limits) {
     }
     imagePaths.add(target);
     const xfrm = element(find(node, 'pic:spPr'), 'a:xfrm');
-    const image = { image: target, ...turnedBox(pictureTurn(xfrm), { width, height }, sizeOf(element(xfrm, 'a:ext'))), ...(crop && { crop }) };
+    const own = sizeOf(element(xfrm, 'a:ext'));
+    const box = turnedBox(pictureTurn(xfrm), { width, height }, own);
+    const image = { image: target, ...box, ...(crop && { crop: boxIsUnsure(xfrm, own, box) ? { ...crop, unsure: true } : crop }) };
     if (container?.name === 'wp:anchor') {
       // extent: a caixa que a âncora posiciona; a imagem girada fica no centro dela.
       out.push({ ...props, float: { ...image, ...(image.turn && { extent: { width, height } }), h: anchorPosition(element(container, 'wp:positionH')), v: anchorPosition(element(container, 'wp:positionV')) } });

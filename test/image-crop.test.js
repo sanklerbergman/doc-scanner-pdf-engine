@@ -48,7 +48,7 @@ test('o recorte vai do Word até a página: na linha, flutuante, no cabeçalho e
     rels: [['img', 'image', 'media/a.png']],
     extra: { 'word/media/a.png': png, 'word/_rels/hdr1.xml.rels': rels },
     headers: { hdr1: `<w:p>${drawing('rIdH', 11, 10, { fill })}</w:p>` },
-    body: `<w:p>${drawing('img', 10, 12, { fill, spPr: '<a:xfrm rot="5400000"/>' })}</w:p><w:p>${drawing('img', 13, 10, { fill, anchor })}</w:p>
+    body: `<w:p>${drawing('img', 10, 12, { fill, spPr: '<a:xfrm rot="5400000"><a:ext cx="127000" cy="152400"/></a:xfrm>' })}</w:p><w:p>${drawing('img', 13, 10, { fill, anchor })}</w:p>
       <w:p>${vmlPicture('img', 14, 10, 'cropbottom="32768f"')}</w:p><w:p>${vmlPicture('img', 10, 15, 'cropbottom=".5"', 'rotation:90')}</w:p>
       <w:p>${drawing('img', 16, 10)}</w:p><w:p>${drawing('img', 17, 10, { fill: '<a:srcRect b="100000"/>' })}${vmlPicture('img', 18, 10, 'cropleft="?"')}</w:p>
       ${p('fim')}<w:sectPr><w:headerReference w:type="default" r:id="hdr1"/></w:sectPr>`,

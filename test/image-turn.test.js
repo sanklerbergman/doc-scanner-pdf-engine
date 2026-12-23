@@ -310,6 +310,95 @@ test('recorte com giro: ângulo torto segue a mesma comparação, e a caixa que 
   }
 });
 
+test('recorte com giro e a caixa que não bate com o a:ext: a foto fica de fora em vez de mostrar a parte cortada', async () => {
+  const photo = photoSeenAs(WHOLE, 6, { gps: 'MARCA-CORTE' });
+  const [w, h] = [96, 144]; // sem giro, a caixa do pedaço que aparece
+  const around = (degrees) => {
+    const [c, s] = [Math.cos((degrees * Math.PI) / 180), Math.sin((degrees * Math.PI) / 180)].map(Math.abs);
+    return [w * c + h * s, w * s + h * c];
+  };
+  const openCrop = async (degrees, extent, own, fill = CROP.fill) => {
+    install();
+    const docx = docxWith(photo, paragraph(drawing('img', ...extent, { fill, spPr: xfrm({ rot: degrees }, own) })));
+    assert.ok(latin1([...(await readDocx(docx)).images.values()][0].bytes).includes('MARCA-CORTE'));
+    const { pages, notes } = await open(docx);
+    const pdf = buildPdf(pages);
+    assert.doesNotMatch(expandPdf(pdf), /MARCA|Exif/);
+    return { notes, items: imagesOf(pages), shown: (await pdfImages(pdf)).flat() };
+  };
+  const out = {
+    '60 graus, trocado': [60, [h, w], [w, h]], '88 graus, a caixa em volta': [88, around(88), [w, h]], '90 graus, trocado com 2%': [90, [h * 1.02, w], [w, h]],
+    '60 graus, sem a:ext': [60, [w, h]], '90 graus, sem a:ext': [90, [w, h]],
+  };
+  for (const [label, args] of Object.entries(out)) {
+    const { notes, items, shown } = await openCrop(...args);
+    assert.deepEqual([items.length, shown.length, notes], [0, 0, ['Ficou de fora do PDF: 1 imagem.']], label);
+  }
+  const kept = {
+    '60 graus, iguais': [[60, [w, h], [w, h]], VIEW, [w, h]], '90 graus, iguais': [[90, [w, h], [w, h]], clockwise(VIEW), [h, w]],
+    '90 graus, trocado exato': [[90, [h, w], [w, h]], clockwise(VIEW), [h, w]], 'sem giro, sem a:ext': [[0, [w, h]], VIEW, [w, h]],
+  };
+  for (const [label, [args, view, size]] of Object.entries(kept)) {
+    const { notes, items: [item], shown } = await openCrop(...args);
+    assert.deepEqual([notes, shown.length], [[], 1], label);
+    assertClose(shown[0], view, label);
+    assert.equal(countCut(shown[0]), 0, label);
+    near([item.w, item.h], size, label);
+  }
+  // Recorte que mostra o mesmo pedaço nas duas posições: não há o que errar.
+  const even = '<a:srcRect l="12500" t="12500" r="12500" b="12500"/>';
+  const { notes, shown } = await openCrop(60, [h, w], [w, h], even);
+  assert.deepEqual([notes, shown.length], [[], 1]);
+});
+
+test('giro com número grande demais: sem giro, e o documento abre', async () => {
+  install();
+  for (const digits of [25, 400]) {
+    const huge = '1234567890'.repeat(40).slice(0, digits);
+    const body = p('Relatório') + paragraph(drawing('img', 40, 60, { spPr: `<a:xfrm rot="${huge}" flipH="1"/>` })) + paragraph(drawing('img', 40, 60, { spPr: `<a:xfrm rot="-${huge}"/>` }))
+      + ['', 'fd'].map((unit) => paragraph(vmlPicture('img', 40, 60, '', `rotation:${huge}${unit}`))).join('');
+    const { pages, notes } = await open(docxWith(encodeJpeg(VIEW), body));
+    assert.deepEqual([notes, imagesOf(pages).length], [[], 4], `${digits} dígitos`);
+  }
+  assert.equal(turnOf(`rot="${'9'.repeat(400)}" flipH="1"`), 2);
+  assert.equal(vmlTurn(`rotation:${'9'.repeat(400)};flip:x`), 2);
+});
+
+// ---------- Solta na página, no formato antigo ----------
+
+test('solta no formato antigo: sem o giro de 90 ou 270; o de 180 e o espelho valem', async () => {
+  const loose = 'position:absolute;margin-left:10pt;';
+  const inText = 'mso-position-horizontal:absolute;'; // outro atributo: a imagem está na linha do texto
+  const cases = [
+    [`${loose}rotation:90`, VIEW], [`${loose}rotation:-90`, VIEW], [`rotation:270;${loose}`, VIEW], [`${loose}rotation:180`, times(VIEW, 2)], [`${loose}flip:x`, mirrorH(VIEW)],
+    [`${loose}rotation:-90;flip:x`, mirrorH(VIEW)], [`${loose}rotation:180;flip:y`, mirrorH(VIEW)], [`${inText}rotation:90`, clockwise(VIEW)],
+  ];
+  install();
+  const { items } = await openImages(encodeJpeg(VIEW), cases.map(([style]) => vmlPicture('img', 40, 60, '', style)));
+  cases.forEach(([style, view], i) => {
+    assertClose(items[i].bitmap.pixels(), view, style);
+    near([items[i].w, items[i].h], view.width > view.height ? [60, 40] : [40, 60], style);
+  });
+  // Recortada: sai recortada, sem o giro.
+  const { items: [cut], pages, notes } = await openImages(photoSeenAs(WHOLE, 6), [vmlPicture('img', 40, 60, CROP.crop, `${loose}rotation:90`)]);
+  assert.deepEqual(notes, []);
+  assertClose(cut.bitmap.pixels(), VIEW, 'recortada');
+  const [[shown]] = await pdfImages(buildPdf(pages));
+  assertClose(shown, VIEW, 'recortada, no PDF');
+  assert.equal(countCut(shown), 0);
+});
+
+test('faixa larga solta no cabeçalho, girada no formato antigo: o documento continua com as mesmas páginas', async () => {
+  install();
+  const rels = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.img"/></Relationships>';
+  const { pages } = await open(docxWith(encodeJpeg(quarters(600, 40)),
+    `${Array.from({ length: 120 }, (_, i) => p(`linha ${i + 1}`)).join('')}<w:sectPr><w:headerReference w:type="default" r:id="hdr1"/></w:sectPr>`,
+    { extra: { 'word/_rels/hdr1.xml.rels': rels }, headers: { hdr1: paragraph(vmlPicture('rIdH', 600, 40, '', 'position:absolute;margin-left:0;margin-top:0;rotation:90;')) } }));
+  assert.equal(pages.length, 2);
+  const column = pages[0].width - 2 * 70.87;
+  for (const item of imagesOf(pages)) near([item.w, item.h], [column, (column * 40) / 600], 'a caixa de antes, na largura da coluna');
+});
+
 // ---------- Lugar na página ----------
 
 test('na linha do texto: o vizinho não é coberto, e a imagem larga girada cabe na coluna', async () => {

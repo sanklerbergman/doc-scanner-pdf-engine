@@ -65,12 +65,12 @@ const SAME_SHAPE = Math.log(1.03);
  * decide se combina com uma posição e não com a outra.
  * @param {number} orientation a do EXIF, de 1 a 8
  * @param {{width: number, height: number}} photo tamanho da foto como está gravada
- * @param {{l: number, t: number, r: number, b: number}} crop
+ * @param {{l: number, t: number, r: number, b: number, unsure?: boolean}} crop unsure: a caixa não serve de sinal
  * @param {{w: number, h: number}} box a caixa sem o giro do Word, que entra depois
  */
 export function croppedOrientation(orientation, photo, crop, box) {
   if (orientation === 1) return 1;
-  if (orientation >= 5) {
+  if (orientation >= 5 && !crop.unsure) {
     const cut = Math.log((1 - crop.l - crop.r) / (1 - crop.t - crop.b));
     const stored = Math.log(photo.width / photo.height);
     const shape = Math.log(box.w / box.h);
@@ -136,8 +136,9 @@ const NEAR = 0.5; // graus até o múltiplo de 90; o Word grava o giro feito com
 
 // Graus no sentido horário → múltiplo de 90 (0 a 270). Outro ângulo não é seguido: a imagem sai sem ele.
 function quarterTurn(degrees) {
-  const nearest = Math.round(degrees / 90) * 90;
-  return Math.abs(degrees - nearest) <= NEAR + 1e-9 ? ((nearest % 360) + 360) % 360 : 0;
+  const rest = degrees % 360; // número grande demais vira NaN: sem giro
+  const nearest = Math.round(rest / 90) * 90;
+  return Math.abs(rest - nearest) <= NEAR + 1e-9 ? (nearest + 360) % 360 : 0;
 }
 
 /**
@@ -155,13 +156,16 @@ export function pictureTurn(xfrm) {
  * Formato antigo (VML), no style da forma: rotation em graus ("90") ou em partes de 65536 ("5898240fd"), e flip com
  * x, y ou os dois. Aqui a ordem é a outra: gira e depois espelha ("flip the rotated shape", W3C NOTE-VML). Os
  * arquivos salvos pelo Word confirmam: rot="5400000" flipH="1" sai na cópia em VML como "rotation:-90;flip:x".
+ * Imagem solta (position:absolute) entra na linha do texto, e girada 90 ou 270 graus ocuparia outra altura: sai sem
+ * esse giro. O de 180 e o espelho não mudam a caixa e valem.
  * @param {string} [style]
  * @returns {number} orientação, de 1 a 8
  */
 export function vmlTurn(style = '') {
   const read = (name) => new RegExp(`(?:^|;)\\s*${name}\\s*:([^;]*)`, 'i').exec(style)?.[1].trim().toLowerCase() ?? '';
   const [, value, unit] = /^([+-]?(?:\d+\.?\d*|\.\d+))(fd|deg)?$/.exec(read('rotation')) ?? [null, 0];
-  const degrees = quarterTurn(unit === 'fd' ? value / 65536 : Number(value));
+  const turn = quarterTurn(unit === 'fd' ? value / 65536 : Number(value));
+  const degrees = read('position') === 'absolute' && turn % 180 ? 0 : turn;
   const flip = /^(x|y|x\s*y|y\s*x)$/.exec(read('flip'))?.[0] ?? '';
   const [flipH, flipV] = [flip.includes('x'), flip.includes('y')];
   // Girar e depois espelhar num eixo é o mesmo que espelhar e girar para o outro lado.
@@ -186,4 +190,18 @@ export function turnedBox(orientation, extent, own) {
   return swapped
     ? { width, height, turn: { orientation, w: height, h: width } }
     : { width: height, height: width, turn: { orientation, w: width, h: height } };
+}
+
+/**
+ * A caixa de uma imagem recortada e girada (em qualquer ângulo) serve para achar a posição da foto? Só se tiver a
+ * proporção do a:ext, o tamanho sem giro. Há programas que gravam no wp:extent a caixa já girada, e tomá-la pela
+ * caixa sem giro escolheria a posição errada e mostraria a parte cortada.
+ * @param {{attrs: Record<string, string>} | undefined} xfrm
+ * @param {{width: number, height: number}} own a:ext
+ * @param {{width: number, height: number, turn?: {w: number, h: number}}} box a de turnedBox
+ */
+export function boxIsUnsure(xfrm, own, box) {
+  if (Number(xfrm?.attrs.rot ?? 0) === 0) return false;
+  const { w, h } = box.turn ?? { w: box.width, h: box.height };
+  return !(Math.abs(Math.log(own.width / own.height) - Math.log(w / h)) <= SAME_SHAPE); // sem a:ext, NaN: não serve
 }
