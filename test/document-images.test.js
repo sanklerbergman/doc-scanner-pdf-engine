@@ -391,14 +391,19 @@ test('recorte só com sobra: a imagem inteira, com a sobra em branco', async () 
   }
 });
 
-test('a mesma imagem com e sem recorte: uma variante por recorte, e a inteira igual a hoje', async () => {
+test('a mesma imagem com e sem recorte: uma variante por recorte, e a inteira igual a hoje', async (t) => {
   install();
+  const signer = await openCertificate(fixture('certificados/titular-aes.pfx'), 'senha-de-teste');
+  t.after(() => signer.discard());
   const whole = withMargin(VIEW, SPLIT);
   const bytes = encodeJpeg(whole);
   const anchor = '<wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>';
-  const { pages, notes } = await open(docxWith({ 'a.jpg': bytes }, [
+  const docx = docxWith({ 'a.jpg': bytes }, [
     ['a.jpg', ...BOX, srcRect(CROP)], ['a.jpg', ...BOX], ['a.jpg', 80, 120, { ...srcRect(CROP), anchor }], ['a.jpg', 80, 40, srcRect({ b: 0.625 })],
-  ]));
+  ]);
+  const source = [...(await readDocx(docx)).images.values()][0].bytes;
+  assert.ok(countCut(await decodeJpeg(source)) > 0, 'a parte cortada está no Word');
+  const { pages, notes } = await open(docx);
   assert.deepEqual(notes, []);
   const [cut, full, floating, top] = [[160, true], [160, false], [80, true], [80, true]].map(([w, crop], i) =>
     imagesOf(pages).filter((item) => Math.round(item.w) === w && Boolean(item.crop) === crop)[i === 3 ? 1 : 0]);
@@ -410,6 +415,32 @@ test('a mesma imagem com e sem recorte: uma variante por recorte, e a inteira ig
   assert.deepEqual([pair[1].bitmap.width, pair[1].bitmap.height], [64, 36]);
   assert.equal(new Set(imagesOf(pages).map((item) => item.jpeg)).size, 3);
   assert.equal(browser.encoded.length, 2);
+
+  // No PDF: cada uso com a sua imagem, e três imagens no arquivo. Os bytes da inteira estão lá com razão, uma vez só.
+  const topView = only(whole, 0, 0, 64, 36); // ainda mostra parte da margem
+  assert.ok(countCut(topView) > 0);
+  const { secret, files } = await outputs(pages, signer);
+  const uses = { '160 × 240': [VIEW, whole], '80 × 120': [VIEW], '80 × 40': [topView] };
+  const check = (shown, label) => {
+    assert.equal(shown.length, 4, label);
+    for (const [size, views] of Object.entries(uses)) {
+      const found = shown.filter(({ matrix }) => `${Math.round(matrix[0])} × ${Math.round(matrix[3])}` === size).sort((a, b) => a.width - b.width);
+      assert.equal(found.length, views.length, `${label}, ${size}`);
+      views.forEach((view, i) => {
+        assertClose(found[i], view, `${label}, ${size}`);
+        if (view === VIEW) assert.equal(countCut(found[i]), 0, `${label}, ${size}: a parte cortada`);
+        if (view === whole) assert.ok(countCut(found[i]) > 0, `${label}, ${size}: a inteira`);
+      });
+    }
+  };
+  for (const [kind, pdf] of Object.entries(files)) {
+    if (!pdf) continue; // sem o qpdf, fora do CI
+    const text = expandPdf(pdf);
+    assert.equal(text.match(/\/Subtype ?\/Image\b/g).length, 3, `${kind}: imagens no arquivo`);
+    assert.equal(text.split(latin1(bytes)).length - 1, 1, `${kind}: a original entra uma vez só`);
+    check((await pdfImages(pdf)).flat(), kind);
+  }
+  check((await pdfImages(secret, 'senha')).flat(), 'aberto com a senha');
 });
 
 test('imagem recortada no cabeçalho: em toda página, uma vez só no arquivo', async () => {
