@@ -17,9 +17,6 @@ const partOfPdf = (files) => files.some((pages) => {
 // Sai com a segunda etapa da #54. Edição em qualquer página: foto, Word ou PDF.
 const edited = (used, extras) => used.some((page) => page.edits?.length) || extras.flat(2).length > 0;
 
-// Sai com a #55. Word com imagem.
-const hasPicture = (page) => !!page.layout?.items.some((item) => item.type === 'image');
-
 /**
  * @param {object[]} list as páginas da lista
  * @param {number[][]} groups as posições da lista em cada arquivo gerado
@@ -34,6 +31,6 @@ export function pendingNotes(list, groups, extras = []) {
   return {
     hidden: warn ? t('Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.') : '',
     redactions: !used.some(isPdf),
-    metadata: !used.some(isPdf) && !used.some(hasPicture), // a parte do Word sai com a #55; a de PDF, com a correção dela
+    metadata: !used.some(isPdf), // sai com a correção do PDF de origem
   };
 }
