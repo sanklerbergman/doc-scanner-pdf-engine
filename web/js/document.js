@@ -5,6 +5,7 @@ import { layoutDocument } from './layout.js';
 import { textWidth } from './fonts.js';
 import { readJpegInfo } from './pdf.js';
 import { cleanJpeg, readOrientation, withoutOrientation, orientationInBox, orientationMatrix } from './jpeg-clean.js';
+import { croppedOrientation, cropRegion, hasOrientation } from './image-crop.js';
 import { t, plural } from './i18n.js';
 
 // Erros com mensagem pronta para mostrar (arquivo antigo, corrompido, com senha, grande demais).
@@ -31,7 +32,7 @@ export async function openDocument(file) {
     page.items = page.items.filter((item) => {
       if (item.type !== 'image') return true;
       const image = images.get(item);
-      if (!image) { failed.add(item.image); return false; }
+      if (!image) { failed.add(variantKey(item)); return false; }
       item.jpeg = image.jpeg;
       item.bitmap = image.bitmap;
       return true;
@@ -42,12 +43,17 @@ export async function openDocument(file) {
 }
 
 const MAX_IMAGE_SIDE = 2400; // imagens convertidas (PNG, GIF…) não precisam passar disso no PDF
-const ORIENTED_QUALITY = 0.92; // foto virada pelo EXIF: redesenhada no tamanho original
+const REDRAWN_QUALITY = 0.92; // foto virada pelo EXIF ou imagem recortada: redesenhada no tamanho original
+
+// Um recorte, uma variante: a mesma imagem pode aparecer inteira num lugar e recortada noutro.
+const variantKey = ({ image, crop }) => JSON.stringify([image, crop]);
 
 // A imagem de cada item, sem nada além do que se vê (#55). JPEG em RGB ou cinza entra no PDF sem recompressão, só com
 // os metadados fora (jpeg-clean.js); o resto (PNG, GIF, WebP, BMP, JPEG em CMYK ou com estrutura inesperada) é
 // convertido em JPEG pelo canvas, com fundo branco no lugar da transparência.
 // Foto com orientação no EXIF: a posição depende da caixa de cada item, então a mesma foto pode ter duas variantes.
+// Imagem recortada no Word (#60): cada recorte é outra variante, só com os pixels que aparecem. A parte cortada não
+// entra nem no JPEG nem no bitmap; recorte que não dá para seguir deixa só aquele item de fora.
 // Cada variante só é feita se algum item usar, e os itens que a dividem levam o mesmo objeto (pdf.js junta por ele).
 async function prepareImages(images, items) {
   const out = new Map();
@@ -58,9 +64,17 @@ async function prepareImages(images, items) {
       const source = await openImage(image);
       const variants = new Map();
       for (const item of used) {
-        const orientation = orientationInBox(source.orientation, source.bitmap, item);
-        if (!variants.has(orientation)) variants.set(orientation, await makeVariant(source, orientation));
-        out.set(item, variants.get(orientation));
+        const { crop } = item;
+        const orientation = crop
+          ? croppedOrientation(source.orientation, source.bitmap, crop, item)
+          : orientationInBox(source.orientation, source.bitmap, item);
+        const key = crop ? `${orientation} ${variantKey(item)}` : orientation;
+        if (!variants.has(key)) {
+          variants.set(key, crop
+            ? await cropVariant(source, orientation, crop).catch((err) => console.warn(`Imagem recortada ${path} ficou de fora:`, err.message))
+            : await makeVariant(source, orientation));
+        }
+        if (variants.get(key)) out.set(item, variants.get(key));
       }
       if (!variants.has(1)) source.bitmap.close();
     } catch (err) {
@@ -89,13 +103,15 @@ async function openImage({ bytes, type }) {
       source = withoutOrientation(bytes, exif.offsets);
     }
   }
-  return { bitmap: await createImageBitmap(new Blob([source], { type })), jpeg, orientation };
+  // Fora do JPEG, o giro do EXIF fica por conta do navegador: não dá para saber onde o recorte cai (cropVariant).
+  const unsure = hasOrientation(bytes, type);
+  return { bitmap: await createImageBitmap(new Blob([source], { type })), jpeg, orientation, unsure };
 }
 
 // Imagem na posição pedida: os bytes para o PDF e o bitmap da prévia, sempre iguais um ao outro.
 async function makeVariant({ bitmap, jpeg }, orientation) {
   if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap };
-  const options = { orientation, quality: ORIENTED_QUALITY, preview: true };
+  const options = { orientation, quality: REDRAWN_QUALITY, preview: true };
   try {
     return await drawJpeg(bitmap, options);
   } catch {
@@ -103,10 +119,44 @@ async function makeVariant({ bitmap, jpeg }, orientation) {
   }
 }
 
-async function drawJpeg(bitmap, { orientation = 1, maxSide = Infinity, quality, preview = false }) {
-  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const w = Math.max(1, Math.round(bitmap.width * scale));
-  const h = Math.max(1, Math.round(bitmap.height * scale));
+// Só o pedaço que aparece da imagem, com a sobra do recorte negativo em branco.
+async function cropVariant({ bitmap, jpeg, unsure }, orientation, crop) {
+  if (unsure || !orientation) throw new Error('o arquivo não diz em que posição o recorte foi feito');
+  const region = cropRegion(bitmap, crop, orientation);
+  if (!region) throw new Error('o recorte não deixa nenhum pixel');
+  const { x, y, w, h, frame } = region;
+  // Copia o pedaço 1:1 antes de qualquer redução: a suavização não alcança os pixels cortados.
+  const piece = await createImageBitmap(bitmap, x, y, w, h);
+  try {
+    const options = { orientation, frame, quality: REDRAWN_QUALITY, preview: true };
+    // A sobra não faz a imagem passar do tamanho da original (ou do limite das convertidas).
+    const maxSide = jpeg ? Math.max(MAX_IMAGE_SIDE, bitmap.width, bitmap.height) : MAX_IMAGE_SIDE;
+    try {
+      return await drawJpeg(piece, { ...options, maxSide });
+    } catch (err) {
+      if (maxSide === MAX_IMAGE_SIDE) throw err;
+      return await drawJpeg(piece, { ...options, maxSide: MAX_IMAGE_SIDE }); // maior que o canvas deste aparelho
+    }
+  } finally {
+    piece.close();
+  }
+}
+
+// frame: a área toda, com o bitmap em (left, top); sem ela, só o bitmap.
+async function drawJpeg(bitmap, { orientation = 1, maxSide = Infinity, quality, preview = false, frame = { left: 0, top: 0, width: bitmap.width, height: bitmap.height } }) {
+  const scale = Math.min(1, maxSide / Math.max(frame.width, frame.height));
+  const w = Math.max(1, Math.round(frame.width * scale));
+  const h = Math.max(1, Math.round(frame.height * scale));
+  // O bitmap dentro da área, em pixels inteiros. Com sobra demais em volta, ele some: não há o que mostrar.
+  const span = (start, size, total, room) => {
+    if (total === size) return [0, room];
+    const from = Math.round(start * scale);
+    const length = Math.round((start + size) * scale) - from;
+    if (!(length > 0)) throw new Error('a sobra do recorte é grande demais');
+    return [from, length];
+  };
+  const [left, across] = span(frame.left, bitmap.width, frame.width, w);
+  const [top, down] = span(frame.top, bitmap.height, frame.height, h);
   const { matrix, width, height } = orientationMatrix(orientation, w, h);
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -116,7 +166,7 @@ async function drawJpeg(bitmap, { orientation = 1, maxSide = Infinity, quality, 
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, width, height);
     ctx.setTransform(...matrix);
-    ctx.drawImage(bitmap, 0, 0, w, h);
+    ctx.drawImage(bitmap, left, top, across, down);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
     if (!blob) throw new Error('falha ao converter');
     return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null };

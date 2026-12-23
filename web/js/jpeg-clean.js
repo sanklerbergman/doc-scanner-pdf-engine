@@ -407,7 +407,7 @@ export function readOrientation(bytes) {
 }
 
 // Procura a orientação (0x0112) na primeira lista de campos do EXIF.
-function orientationOffset(view, tiff, end) {
+export function orientationOffset(view, tiff, end) {
   if (tiff + 8 > end) return null;
   const order = view.getUint16(tiff);
   if (order !== 0x4949 && order !== 0x4d4d) return null;

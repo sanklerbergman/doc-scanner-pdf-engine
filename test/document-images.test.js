@@ -1,4 +1,4 @@
-// Imagens de dentro do Word (#55): do .docx ao PDF, nada além do que se vê; a prévia e o PDF na mesma posição; e a
+// Imagens de dentro do Word (#55, e o recorte, #60): do .docx ao PDF, nada além do que se vê; a prévia e o PDF na mesma posição; e a
 // tarja apagando no PDF o pedaço coberto na prévia. O navegador é o de helpers/browser.js, com pixels de verdade.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,7 +14,7 @@ import { canvasToBlob, decodeFile, renderPageAsync } from '../web/js/imaging.js'
 import { prepareImage } from '../web/js/edit-image.js';
 import { imageRecord } from '../web/js/edit-media.js';
 import { buildPdf, qpdfCheck, qpdfRun } from './helpers/qpdf.js';
-import { drawing, makeDocx, p } from './helpers/docx.js';
+import { drawing, makeDocx, p, vmlPicture } from './helpers/docx.js';
 import { decodeJpeg, encodeJpeg, exif, expandPdf, iccSegments, join, pdfImages, segment, withSegments } from './helpers/jpeg.js';
 import { fakeBrowser, makePng, orient } from './helpers/browser.js';
 
@@ -55,17 +55,31 @@ const assertClose = (a, b, label) => {
   assert.ok(worst <= 6, `${label}: diferença de ${worst}`);
 };
 
-/** .docx com imagens: files é {nome: bytes}, boxes a lista [nome, largura, altura]. */
+/** .docx com imagens: files é {nome: bytes}, boxes a lista [nome, largura, altura, opções do drawing ou {vml: atributos}]. */
 function docxWith(files, boxes) {
   const names = Object.keys(files);
   return makeDocx({
-    body: p('Relatório') + boxes.map(([name, w, h]) => `<w:p>${drawing(`img${names.indexOf(name)}`, w, h)}</w:p>`).join(''),
+    body: p('Relatório') + boxes.map(([name, w, h, options = {}]) => {
+      const id = `img${names.indexOf(name)}`;
+      return `<w:p>${options.vml === undefined ? drawing(id, w, h, options) : vmlPicture(id, w, h, options.vml)}</w:p>`;
+    }).join(''),
     rels: names.map((name, i) => [`img${i}`, 'image', `media/${name}`]),
     extra: Object.fromEntries(names.map((name) => [`word/media/${name}`, files[name]])),
   });
 }
 const open = (docx) => openDocument(new Blob([docx]));
 const imagesOf = (pages) => pages.flatMap((page) => page.items.filter((item) => item.type === 'image'));
+
+/** O documento nas quatro saídas: {tipo: bytes}. O com senha vem decifrado pelo qpdf (null sem ele, fora do CI). */
+async function outputs(pages, signer) {
+  const plain = buildPdf(pages);
+  const pdfa = buildPdf(pages, { pdfa: true, fonts: await embedFonts(pages) });
+  const { bytes: secret } = await protectPdf(plain, 'senha');
+  qpdfCheck(secret, 'senha');
+  const signed = await signer.sign(pages, new Date(), { pdfa: true, fonts: await embedFonts(pages) });
+  qpdfCheck(signed);
+  return { secret, files: { normal: plain, 'PDF/A': pdfa, 'com senha': qpdfRun(['--password=senha', '--decrypt'], secret)?.output, assinado: signed } };
+}
 
 // ---------- Nada além do que se vê ----------
 
@@ -95,13 +109,7 @@ test('do .docx ao PDF: cada marcador está no Word e não está no PDF normal, P
     const { pages, notes } = await open(docx);
     assert.deepEqual(notes, [], name);
     const [item] = imagesOf(pages);
-    const plain = buildPdf(pages);
-    const pdfa = buildPdf(pages, { pdfa: true, fonts: await embedFonts(pages) });
-    const { bytes: secret } = await protectPdf(plain, 'senha');
-    qpdfCheck(secret, 'senha');
-    const signed = await signer.sign(pages, new Date(), { pdfa: true, fonts: await embedFonts(pages) });
-    qpdfCheck(signed);
-    const files = { normal: plain, 'PDF/A': pdfa, 'com senha': qpdfRun(['--password=senha', '--decrypt'], secret)?.output, assinado: signed };
+    const { secret, files } = await outputs(pages, signer);
     for (const [kind, pdf] of Object.entries(files)) {
       if (!pdf) continue; // sem o qpdf, fora do CI
       const label = `${name}, ${kind}`;
@@ -273,6 +281,239 @@ test('tarja e troca de texto sobre foto orientada apagam no PDF o quarto coberto
           assert.ok(!corners(shown).includes(seen[0]), `${label}: o coberto sumiu`);
         }
       }
+    }
+  }
+});
+
+// ---------- Recorte ----------
+
+// A parte cortada é toda de tons de magenta, que não existem no resto: é o marcador, nos pixels e nos bytes.
+const isCut = (r, g, b) => r > 150 && g < 110 && b > 150;
+/** view com uma margem de parte cortada: pixels de cada lado. */
+function withMargin(view, { l = 0, t = 0, r = 0, b = 0 }) {
+  const [width, height] = [view.width + l + r, view.height + t + b];
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (let i = 0, seed = 7; i < width * height; i++) {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    data.set([200 + (seed >> 8) % 56, (seed >> 14) % 60, 200 + (seed >> 20) % 56], i * 4);
+  }
+  for (let y = 0; y < view.height; y++) data.set(view.data.subarray(y * view.width * 4, (y + 1) * view.width * 4), ((y + t) * width + l) * 4);
+  return { width, height, data };
+}
+const countCut = ({ data }) => {
+  let count = 0;
+  for (let i = 0; i < data.length; i += 4) if (isCut(data[i], data[i + 1], data[i + 2])) count++;
+  return count;
+};
+/** Pedaços dos dados comprimidos do JPEG, do começo ao fim, que se reconhecem em qualquer lugar. */
+function fingerprints(bytes) {
+  const text = latin1(bytes);
+  const out = [];
+  for (let i = text.indexOf('\xff\xda') + 14; i + 26 < text.length; i += 24) {
+    const part = text.slice(i, i + 24);
+    if (new Set(part).size >= 14) out.push(part);
+  }
+  return out;
+}
+const srcRect = (crop) => ({ fill: `<a:srcRect ${Object.entries(crop).map(([side, value]) => `${side}="${Math.round(value * 100000)}"`).join(' ')}/><a:stretch><a:fillRect/></a:stretch>` });
+const SPLIT = { l: 8, t: 6, r: 24, b: 42 }; // em volta da VIEW (32 × 48), dá 64 × 96
+const CROP = { l: 0.125, t: 0.0625, r: 0.375, b: 0.4375 };
+const BOX = [160, 240];
+const only = (view, x, y, width, height) => {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let row = 0; row < height; row++) data.set(view.data.subarray(((y + row) * view.width + x) * 4, ((y + row) * view.width + x + width) * 4), row * width * 4);
+  return { width, height, data };
+};
+const onWhite = (view, x, y, width, height) => {
+  const data = new Uint8ClampedArray(width * height * 4).fill(255);
+  for (let row = 0; row < view.height; row++) data.set(view.data.subarray(row * view.width * 4, (row + 1) * view.width * 4), ((y + row) * width + x) * 4);
+  return { width, height, data };
+};
+
+// Nome: [imagem inteira, arquivo, caixa, o que se vê].
+const CROPPED = {
+  'JPEG cortado embaixo': [withMargin(VIEW, { b: 48 }), encodeJpeg, [...BOX, srcRect({ b: 0.5 })], VIEW],
+  'PNG cortado dos lados': [withMargin(VIEW, { l: 8, r: 24 }), makePng, [...BOX, srcRect({ l: 0.125, r: 0.375 })], VIEW],
+  'foto com orientação guardada e recorte': [withMargin(VIEW, SPLIT), (view) => photoSeenAs(view, 6), [...BOX, srcRect(CROP)], VIEW],
+  'sobra de um lado e corte do outro': [withMargin(VIEW, { r: 32 }), encodeJpeg, [240, 240, srcRect({ l: -0.25, r: 0.5 })], onWhite(VIEW, 16, 0, 48, 48)],
+  'JPEG no formato antigo': [withMargin(VIEW, SPLIT), encodeJpeg, [...BOX, { vml: 'cropleft="8192f" croptop=".0625" cropright="24576f" cropbottom="0.4375"' }], VIEW],
+  'PNG no formato antigo': [withMargin(VIEW, { b: 48 }), makePng, [...BOX, { vml: 'cropbottom="32768f"' }], VIEW],
+  'foto com orientação, no formato antigo': [withMargin(VIEW, SPLIT), (view) => photoSeenAs(view, 8), [...BOX, { vml: 'cropleft="8192f" croptop="4096f" cropright="24576f" cropbottom="28672f"' }], VIEW],
+};
+
+test('recorte, do .docx ao PDF: a parte cortada está no Word e não está em nenhuma das quatro saídas', async (t) => {
+  install();
+  const signer = await openCertificate(fixture('certificados/titular-aes.pfx'), 'senha-de-teste');
+  t.after(() => signer.discard());
+  for (const [name, [whole, encode, box, view]] of Object.entries(CROPPED)) {
+    const docx = docxWith({ 'a.img': encode(whole) }, [['a.img', ...box]]);
+    // Na origem: nos pixels e nos bytes (os do PNG já descomprimidos).
+    const source = [...(await readDocx(docx)).images.values()][0].bytes;
+    const decoded = (await createImageBitmap(new Blob([source]))).pixels();
+    assert.ok(countCut(decoded) >= 32 * 32, `${name}: a parte cortada está no Word`);
+    // Marcas da parte cortada. PNG: pixels crus e dados comprimidos. JPEG: até 40 trechos que a parte visível não tem.
+    const visible = latin1(encodeJpeg(view));
+    const prints = source[0] === 0x89 ? [] : fingerprints(source).filter((mark) => !visible.includes(mark));
+    const marks = source[0] === 0x89 ? [latin1(whole.data.subarray(-32)), latin1(source.subarray(60, 100))]
+      : prints.filter((_, i) => i % Math.ceil(prints.length / 40) === 0);
+    assert.ok(marks.length > 1 && (source[0] === 0x89 || marks.every((mark) => latin1(source).includes(mark))), `${name}: marcas nos bytes`);
+
+    const { pages, notes } = await open(docx);
+    assert.deepEqual(notes, [], name);
+    const [item] = imagesOf(pages);
+    assertClose(item.bitmap.pixels(), view, `${name}, prévia`);
+    assert.equal(countCut(item.bitmap.pixels()), 0, `${name}, prévia`);
+    const { secret, files } = await outputs(pages, signer);
+    for (const [kind, pdf] of Object.entries(files)) {
+      if (!pdf) continue; // sem o qpdf, fora do CI
+      const label = `${name}, ${kind}`;
+      const text = expandPdf(pdf);
+      assert.ok(text.includes('Relat') && text.includes(latin1(item.jpeg)), `${label}: a busca enxerga o conteúdo e a imagem`);
+      for (const mark of marks) assert.ok(!text.includes(mark), label);
+      assert.equal(text.split('/Subtype /Image').length + text.split('/Subtype/Image').length - 2, 1, `${label}: uma imagem só no arquivo`);
+      const shown = (await pdfImages(pdf)).flat();
+      assert.equal(shown.length, 1, label);
+      assertClose(shown[0], view, label);
+      assert.equal(countCut(shown[0]), 0, label);
+    }
+    const [[opened]] = await pdfImages(secret, 'senha');
+    assertClose(opened, view, `${name}, aberto com a senha`);
+  }
+});
+
+test('recorte só com sobra: a imagem inteira, com a sobra em branco', async () => {
+  install();
+  for (const [bytes, box] of [[encodeJpeg(VIEW), srcRect({ l: -0.25, t: -0.5, r: -0.25 })], [makePng(VIEW), { vml: 'cropleft="-.25" croptop="-32768f" cropright="-.25"' }]]) {
+    const [item] = imagesOf((await open(docxWith({ 'a.img': bytes }, [['a.img', 240, 360, box]]))).pages);
+    assertClose(await decodeJpeg(item.jpeg), onWhite(VIEW, 8, 24, 48, 72), 'PDF');
+    assertClose(item.bitmap.pixels(), onWhite(VIEW, 8, 24, 48, 72), 'prévia');
+    for (const { quality } of browser.encoded) assert.ok(quality >= 0.92);
+  }
+});
+
+test('a mesma imagem com e sem recorte: uma variante por recorte, e a inteira igual a hoje', async () => {
+  install();
+  const whole = withMargin(VIEW, SPLIT);
+  const bytes = encodeJpeg(whole);
+  const anchor = '<wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>';
+  const { pages, notes } = await open(docxWith({ 'a.jpg': bytes }, [
+    ['a.jpg', ...BOX, srcRect(CROP)], ['a.jpg', ...BOX], ['a.jpg', 80, 120, { ...srcRect(CROP), anchor }], ['a.jpg', 80, 40, srcRect({ b: 0.625 })],
+  ]));
+  assert.deepEqual(notes, []);
+  const [cut, full, floating, top] = [[160, true], [160, false], [80, true], [80, true]].map(([w, crop], i) =>
+    imagesOf(pages).filter((item) => Math.round(item.w) === w && Boolean(item.crop) === crop)[i === 3 ? 1 : 0]);
+  assertClose(cut.bitmap.pixels(), VIEW, 'recortada');
+  assert.deepEqual(full.jpeg, bytes);
+  assert.deepEqual(full.bitmap.pixels().data, (await decodeJpeg(bytes)).data);
+  const pair = [floating, top].sort((a, b) => b.h - a.h);
+  assert.equal(pair[0].jpeg, cut.jpeg, 'o mesmo recorte é o mesmo objeto');
+  assert.deepEqual([pair[1].bitmap.width, pair[1].bitmap.height], [64, 36]);
+  assert.equal(new Set(imagesOf(pages).map((item) => item.jpeg)).size, 3);
+  assert.equal(browser.encoded.length, 2);
+});
+
+test('imagem recortada no cabeçalho: em toda página, uma vez só no arquivo', async () => {
+  install();
+  const rels = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/a.png"/></Relationships>';
+  const { pages } = await open(makeDocx({
+    extra: { 'word/media/a.png': makePng(withMargin(VIEW, SPLIT)), 'word/_rels/hdr1.xml.rels': rels },
+    headers: { hdr1: `<w:p>${drawing('rIdH', 32, 48, srcRect(CROP))}</w:p>` },
+    body: `${p('um')}<w:p><w:r><w:br w:type="page"/></w:r></w:p>${p('dois')}<w:sectPr><w:headerReference w:type="default" r:id="hdr1"/></w:sectPr>`,
+  }));
+  const shown = await pdfImages(buildPdf(pages));
+  assert.equal(shown.length, 2);
+  for (const [image] of shown) assertClose(image, VIEW, 'cabeçalho');
+  assert.equal(browser.encoded.length, 1);
+});
+
+test('recorte que não dá para seguir: só aquela imagem fica de fora, com o aviso', async () => {
+  install();
+  const whole = withMargin(VIEW, SPLIT);
+  const bad = [srcRect({ l: 0.5, r: 0.5 }), { fill: '<a:srcRect b="x"/>' }, { fill: '<a:tile/>' }, { fill: '<a:stretch><a:fillRect b="-60000"/></a:stretch>' }, { vml: 'cropleft="?"' },
+    srcRect({ l: 0.501, r: 0.49 }), srcRect({ l: -9000 })]; // nenhum pixel inteiro; sobra que faz a imagem sumir
+  for (const options of bad) {
+    const { pages, notes } = await open(docxWith({ 'a.jpg': encodeJpeg(whole) }, [['a.jpg', ...BOX, options], ['a.jpg', ...BOX, srcRect(CROP)]]));
+    assert.deepEqual(notes, ['Ficou de fora do PDF: 1 imagem.'], JSON.stringify(options));
+    const shown = (await pdfImages(buildPdf(pages))).flat();
+    assert.equal(shown.length, 1);
+    assertClose(shown[0], VIEW, 'a outra continua');
+  }
+  // PNG com orientação no EXIF: cada navegador faz de um jeito.
+  const png = makePng(whole, [['eXIf', 'MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0']]);
+  const { pages, notes } = await open(docxWith({ 'a.png': png }, [['a.png', ...BOX, srcRect(CROP)]]));
+  assert.deepEqual([imagesOf(pages).length, notes], [0, ['Ficou de fora do PDF: 1 imagem.']]);
+});
+
+test('as 8 orientações com recorte: o pedaço que a caixa indica, ou a imagem de fora', async () => {
+  const whole = withMargin(VIEW, SPLIT);
+  for (const noneRotates of [true, false]) {
+    for (let orientation = 1; orientation <= 8; orientation++) {
+      install({ noneRotates });
+      const photo = photoSeenAs(whole, orientation);
+      const shown = async (w, h, options = srcRect(CROP)) => {
+        const { pages, notes } = await open(docxWith({ 'a.jpg': photo }, [['a.jpg', w, h, options]]));
+        const [item] = imagesOf(pages);
+        assert.equal(notes.length, item ? 0 : 1);
+        if (item) assertClose(await decodeJpeg(item.jpeg), item.bitmap.pixels(), `orientação ${orientation}: PDF e prévia`);
+        return item?.bitmap.pixels();
+      };
+      const label = `orientação ${orientation}`;
+      const upright = await shown(...UPRIGHT);
+      if (orientation === 1 || orientation >= 5) assertClose(upright, VIEW, label);
+      else assert.equal(upright, undefined, `${label}: a caixa não diz, fica de fora`);
+      if (orientation >= 5) {
+        const stored = orient(whole, INVERSE[orientation]); // 96 × 64
+        assertClose(await shown(...LYING), only(stored, 12, 4, 48, 32), `${label}, como gravada`);
+        assert.equal(await shown(200, 200), undefined, `${label}: nenhuma combina`);
+        assert.equal(await shown(...UPRIGHT, { ...srcRect(CROP), spPr: '<a:xfrm rot="10800000"/>' }), undefined, `${label}: girada no Word`);
+      }
+      // O mesmo pedaço nas duas posições: sem dúvida.
+      const even = await shown(...UPRIGHT, srcRect({ l: 0.125, t: 0.125, r: 0.125, b: 0.125 }));
+      assertClose(even, only(whole, 8, 12, 48, 72), `${label}, recorte igual dos quatro lados`);
+    }
+  }
+});
+
+test('o pixel dividido pelo corte sai, e a imagem grande reduzida não traz a cor vizinha', async () => {
+  install();
+  const whole = withMargin(quarters(74, 48), { l: 13, r: 13 }); // 100 de largura; o corte cai em 12,3 e 87,7
+  const [item] = imagesOf((await open(docxWith({ 'a.png': makePng(whole) }, [['a.png', 160, 100, srcRect({ l: 0.123, r: 0.123 })]]))).pages);
+  assertClose(await decodeJpeg(item.jpeg), quarters(74, 48), 'só pixels inteiros');
+  const long = withMargin(quarters(3000, 4), { l: 500, r: 500 });
+  const [reduced] = imagesOf((await open(docxWith({ 'b.png': makePng(long) }, [['b.png', 300, 4, srcRect({ l: 0.125, r: 0.125 })]]))).pages);
+  assert.equal(reduced.bitmap.width, 2400);
+  assert.equal(countCut(await decodeJpeg(reduced.jpeg)), 0);
+});
+
+test('recorte maior que o canvas do aparelho: sai reduzido; a sobra não aumenta a imagem', async () => {
+  const bytes = encodeJpeg(withMargin(quarters(2560, 16), { b: 16 }));
+  const docx = docxWith({ 'a.jpg': bytes }, [['a.jpg', 400, 3, srcRect({ b: 0.5 })], ['a.jpg', 400, 3, srcRect({ l: -1, b: 0.5 })]]);
+  install();
+  const [full, padded] = imagesOf((await open(docx)).pages);
+  assert.deepEqual([full.bitmap.width, full.bitmap.height, padded.bitmap.width, padded.bitmap.height], [2560, 16, 2560, 8]);
+  install({ limit: 2500 * 16 });
+  const [reduced] = imagesOf((await open(docx)).pages);
+  assert.deepEqual([reduced.bitmap.width, reduced.bitmap.height], [2400, 15]);
+  assert.equal(countCut(await decodeJpeg(reduced.jpeg)), 0);
+});
+
+test('tarja e troca de texto sobre imagem recortada apagam o quarto coberto na prévia', async () => {
+  const whole = withMargin(VIEW, SPLIT);
+  for (const [bytes, options] of [[encodeJpeg(whole), srcRect(CROP)], [makePng(whole), srcRect(CROP)], [photoSeenAs(whole, 6), srcRect(CROP)],
+    [encodeJpeg(whole), { vml: 'cropleft=".125" croptop=".0625" cropright=".375" cropbottom=".4375"' }]]) {
+    for (const [extra, mark] of [[{}, '#'], [{ color: 'white', text: 'NOVO' }, '_']]) {
+      install({ noneRotates: false });
+      const { pages: [layout] } = await open(docxWith({ 'a.img': bytes }, [['a.img', ...BOX, options]]));
+      const [item] = imagesOf([layout]);
+      assert.equal(corners(item.bitmap.pixels()), 'ABCD');
+      const cover = {
+        ...extra, x0: item.x / layout.width, y0: item.y / layout.height,
+        x1: (item.x + item.w / 2) / layout.width, y1: (item.y + item.h / 2) / layout.height,
+      };
+      const redacted = await redactDocumentPage({ layout, rotation: 0, redactions: [cover] });
+      const [[shown]] = await pdfImages(buildPdf([{ ...redacted, redactions: undefined }]));
+      assert.equal(corners(shown), `${mark}BCD`);
+      assert.equal(countCut(shown), 0);
     }
   }
 });

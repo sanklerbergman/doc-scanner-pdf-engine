@@ -139,9 +139,19 @@ export function fakeBrowser({ noneRotates = true, limit = Infinity } = {}) {
   const encoded = [];
   const before = { document: globalThis.document, createImageBitmap: globalThis.createImageBitmap };
   globalThis.document = { createElement: () => Object.assign(new Canvas(), { log: encoded, limit }) };
-  globalThis.createImageBitmap = async (source, { imageOrientation = 'from-image' } = {}) => {
+  globalThis.createImageBitmap = async (source, ...args) => {
+    const [x, y, width, height] = args.length >= 4 ? args : [];
+    const { imageOrientation = 'from-image' } = args[args.length === 1 ? 0 : 4] ?? {};
     let image;
-    if (source instanceof Canvas) image = { ...source.pixels(), data: source.pixels().data.slice() };
+    if (source.pixels && width) {
+      // Só o pedaço pedido, 1:1, em pixels inteiros e dentro da imagem.
+      const whole = source.pixels();
+      if (![x, y, width, height].every(Number.isInteger) || x < 0 || y < 0 || x + width > whole.width || y + height > whole.height) throw new Error('pedaço fora da imagem');
+      image = { width, height, data: new Uint8ClampedArray(width * height * 4) };
+      for (let row = 0; row < height; row++) {
+        image.data.set(whole.data.subarray(((y + row) * whole.width + x) * 4, ((y + row) * whole.width + x + width) * 4), row * width * 4);
+      }
+    } else if (source instanceof Canvas) image = { ...source.pixels(), data: source.pixels().data.slice() };
     else {
       const bytes = new Uint8Array(await source.arrayBuffer());
       if (bytes[0] === 0x89) image = decodePng(bytes);

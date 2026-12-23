@@ -25,6 +25,7 @@ const APP_FILES = [
   './js/pix.js',
   './js/document.js',
   './js/jpeg-clean.js',
+  './js/image-crop.js',
   './js/docx.js',
   './js/layout.js',
   './js/fonts.js',

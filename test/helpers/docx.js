@@ -126,10 +126,15 @@ export const p = (text, { pPr = '', rPr = '' } = {}) =>
   `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 
 // Imagem do Word: na linha do texto (inline) ou flutuante (anchor), em pontos.
-export function drawing(rId, width, height, { anchor = null } = {}) {
+// fill: o que vem depois do a:blip (a:srcRect, a:stretch…); spPr: a forma (a:xfrm…).
+export function drawing(rId, width, height, { anchor = null, fill = '', spPr = '' } = {}) {
   const extent = `<wp:extent cx="${Math.round(width * 12700)}" cy="${Math.round(height * 12700)}"/>`;
   const graphic = '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
-    `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>`;
+    `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/>${fill}</pic:blipFill>${spPr && `<pic:spPr>${spPr}</pic:spPr>`}</pic:pic></a:graphicData></a:graphic>`;
   if (!anchor) return `<w:r><w:drawing><wp:inline>${extent}${graphic}</wp:inline></w:drawing></w:r>`;
   return `<w:r><w:drawing><wp:anchor behindDoc="1">${anchor}${extent}${graphic}</wp:anchor></w:drawing></w:r>`;
 }
+
+// Imagem no formato antigo do Word (VML): attrs são os do v:imagedata (cropleft…).
+export const vmlPicture = (rId, width, height, attrs = '', style = '') =>
+  `<w:r><w:pict><v:shape style="width:${width}pt;height:${height}pt;${style}"><v:imagedata r:id="${rId}" ${attrs}/></v:shape></w:pict></w:r>`;
