@@ -267,34 +267,74 @@ test('o arquivo do decodificador não veio: o worker avisa, e a imagem falta', a
   assert.deepEqual(sent, [UNLOADED]);
 });
 
+// Um <link> como o do Chrome: o endereço que falhou falha sempre, sem ir à rede. network: 'fora', 'pendurada' ou 'ok'.
+function fakeChrome() {
+  const { Worker } = globalThis;
+  const chrome = { network: 'fora', made: 0, asked: [], failed: new Set(), hanging: [] };
+  globalThis.Worker = class extends Worker { constructor(...args) { super(...args); chrome.made++; } };
+  document.head = { append(link) {
+    chrome.asked.push(link.href.split('/').at(-1));
+    const answer = (ok) => { if (!ok) chrome.failed.add(link.href); (ok ? link.onload : link.onerror)(); };
+    if (chrome.failed.has(link.href)) setTimeout(answer, 0, false);
+    else if (chrome.network === 'pendurada') chrome.hanging.push(answer);
+    else setTimeout(answer, 0, chrome.network === 'ok');
+  } };
+  chrome.answer = (ok) => { for (const each of chrome.hanging.splice(0)) each(ok); return tick(); };
+  chrome.lose = () => { globalThis.postMessage({ type: UNLOADED }); return tick(); }; // o worker avisa que o arquivo não veio
+  chrome.stop = () => { globalThis.Worker = Worker; delete document.head; };
+  return chrome;
+}
+const tick = () => new Promise((resolve) => { setTimeout(resolve, 20); });
+
 test('sem o arquivo do decodificador: o worker só é trocado quando o arquivo volta a vir, e a leitura de texto em andamento termina', async () => {
   const bytes = pdfWith({ Im0: scan('JBIG2') }, [['Im0']], 'BT /F1 9 Tf 20 100 Td (TEXTO) Tj ET');
-  const { Worker } = globalThis;
-  let made = 0;
-  globalThis.Worker = class extends Worker { constructor(...args) { super(...args); made++; } };
-  let online = false;
-  const asked = [];
-  document.head = { append(link) { asked.push(link.href.split('/').at(-1)); setTimeout(() => (online ? link.onload() : link.onerror())); } };
   const key = {};
+  await draw(bytes, 0, key);
+  const chrome = fakeChrome();
   try {
+    await chrome.lose();
     await draw(bytes, 0, key);
-    made = 0;
-    asked.length = 0;
-    globalThis.postMessage({ type: UNLOADED });
-    await new Promise((resolve) => { setTimeout(resolve, 20); });
     await draw(bytes, 0, key);
-    assert.equal(made, 0, 'sem rede, fica o mesmo');
-    assert.deepEqual(asked.sort(), ['jbig2_nowasm_fallback.js', 'openjpeg_nowasm_fallback.js']);
-    online = true;
+    assert.equal(chrome.made, 0, 'sem rede, fica o mesmo');
+    assert.equal(chrome.asked.length, 4);
+    assert.equal(new Set(chrome.asked).size, 4, 'cada tentativa com um endereço novo');
+    chrome.network = 'ok';
     const text = textItems(key, bytes, 0);
     const canvas = await draw(bytes, 0, key);
-    assert.equal(made, 1, 'com rede, um novo');
+    assert.equal(chrome.made, 1, 'com rede, um novo');
     assert.equal(canvas.missing, false);
     assert.equal((await text).items[0].str, 'TEXTO');
     await draw(bytes, 0, key);
-    assert.equal(made, 1, 'e só um');
+    assert.equal(chrome.made, 1, 'e só um');
+    await chrome.lose();
+    chrome.network = 'fora';
+    await draw(bytes, 0, key);
+    assert.equal(chrome.made, 1, 'o que veio antes de outra falha não vale');
   } finally {
-    globalThis.Worker = Worker;
-    delete document.head;
+    chrome.stop();
+  }
+});
+
+test('rede pendurada: só o primeiro desenho espera o decodificador, e o que segue à resposta decide', async () => {
+  const bytes = pdfWith({ Im0: scan('JBIG2') });
+  const key = {};
+  await draw(bytes, 0, key);
+  const chrome = fakeChrome();
+  const timed = async (wait) => { const from = performance.now(); await render(key, bytes, 0, { maxSide: 200, wait }); return performance.now() - from; };
+  try {
+    chrome.network = 'pendurada';
+    await chrome.lose();
+    assert.ok(await timed(600) >= 590, 'o primeiro espera');
+    for (let i = 0; i < 2; i++) assert.ok(await timed(60000) < 5000, 'os outros, não');
+    assert.equal(chrome.asked.length, 2, 'uma tentativa só');
+    await chrome.answer(false);
+    assert.ok(await timed(600) >= 590, 'terminou mal: outra tentativa');
+    assert.equal(new Set(chrome.asked).size, 4, 'com outro endereço');
+    assert.equal(chrome.made, 0);
+    await chrome.answer(true);
+    await timed(60000);
+    assert.equal(chrome.made, 1, 'terminou bem: o desenho seguinte troca o worker');
+  } finally {
+    chrome.stop();
   }
 });

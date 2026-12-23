@@ -55,7 +55,10 @@ function startWorker() {
   worker.addEventListener('message', ({ data }) => {
     loaded = true;
     if (data?.type === MISSED) missed++;
-    if (data?.type === UNLOADED) undecoded = true;
+    if (data?.type === UNLOADED) {
+      undecoded = true;
+      if (attempt?.done) attempt = null; // o que veio antes da falha não vale
+    }
     if (data?.type === PING) answered = true;
   });
   loaded = false;
@@ -69,14 +72,31 @@ function startWorker() {
 // ---------- Os arquivos dos decodificadores ----------
 // O worker só os pede na primeira imagem que precisa deles, e aí pode não haver rede. Pedidos aqui, logo depois do primeiro
 // desenho, o service worker os guarda. A página não pode usar fetch (connect-src 'none'): o <link> respeita script-src.
+let asks = 0; // o Chrome repete a falha de um <link> com o mesmo endereço, sem ir à rede: cada tentativa usa um novo
 const fetchFile = (href) => new Promise((resolve) => {
   const link = document.createElement('link');
-  Object.assign(link, { rel: 'preload', as: 'script', fetchPriority: 'low', href, onload: () => resolve(true), onerror: () => resolve(false) });
+  Object.assign(link, { rel: 'preload', as: 'script', fetchPriority: 'low', href: asks ? `${href}?${asks}` : href, onload: () => resolve(true), onerror: () => resolve(false) });
   document.head.append(link);
 }).catch(() => false);
-const fetchDecoders = async () => (await Promise.all(DECODER_FILES.map(fetchFile))).every(Boolean);
-const soon = (promise, ms) => Promise.race([promise, new Promise((resolve) => { setTimeout(resolve, ms, false); })]);
-let kept; // já pediu os arquivos nesta visita
+let attempt = null; // a última tentativa: {answer, done, ok, waited}
+function fetchDecoders() {
+  const made = { answer: Promise.all(DECODER_FILES.map(fetchFile)), done: false, ok: false, waited: false };
+  asks++;
+  made.answer.then((all) => { made.done = true; made.ok = all.every(Boolean); });
+  attempt = made;
+}
+// Os arquivos vieram depois da falha? Com a rede pendurada, só o primeiro desenho espera: os outros seguem no worker que
+// está no ar, até a tentativa responder.
+async function decodersBack(ms) {
+  if (!attempt || (attempt.done && !attempt.ok)) fetchDecoders();
+  if (!attempt.waited) {
+    attempt.waited = true;
+    await soon(attempt.answer, ms);
+  }
+  return attempt.ok;
+}
+const soon = (promise, ms) => Promise.race([promise, new Promise((resolve) => { setTimeout(resolve, ms); })]);
+let kept = false; // já pediu os arquivos nesta visita
 
 const documents = new Map(); // chave (documento do pdf-reader) → promessa do documento do PDF.js
 
@@ -152,18 +172,19 @@ async function missesImage(page) {
  * @param {object} key identifica o PDF (o documento do pdf-reader)
  * @param {Uint8Array} bytes o arquivo inteiro
  * @param {number} index página, a partir de 0
- * @param {{maxSide: number, rotation?: number, check?: number}} options rotation: giro extra pedido no app; check: de quanto em
- *   quanto tempo (ms) ver se o worker responde
+ * @param {{maxSide: number, rotation?: number, check?: number, wait?: number}} options rotation: giro extra pedido no app; check: de
+ *   quanto em quanto tempo (ms) ver se o worker responde; wait: quanto esperar (ms) pelos decodificadores pedidos de novo
  * @returns {Promise<HTMLCanvasElement & {missing: boolean}>} missing: alguma imagem da página ficou fora do desenho
  */
 export const renderPdfPage = (key, bytes, index, options) => oneAtATime(async () => {
   // Sem o arquivo ainda ao alcance, fica o worker que está no ar: ele abre todo o resto.
-  if (started && undecoded && await soon(fetchDecoders(), 8000)) retireWorker();
+  if (started && undecoded && await decodersBack(options.wait ?? 8000)) retireWorker();
   startWorker();
   try {
     return await whileAnswering(() => draw(key, bytes, index, options), options.check);
   } finally {
-    kept ??= fetchDecoders(); // sem esperar por eles
+    if (!kept) fetchDecoders(); // sem esperar por eles
+    kept = true;
   }
 });
 
