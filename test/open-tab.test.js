@@ -35,17 +35,18 @@ test('o que a conferência acusa: nome que falta na abertura ou num módulo que 
   assert.deepEqual(after({ 'tool.js': "import { n } from './new.js';\nexport const tool = n;", 'new.js': "import { b } from './base.js';\nexport const n = b;" }), ['new.js pede b ao base.js']);
 });
 
-test('Editar novo com o pending-notes.js anterior: abre, aplica e deixa o aviso à vista em PDF, foto e Word', async (context) => {
+// O pending-notes.js da 5.13.3 não tinha unproven; o da 5.13.4 tinha, só para página de PDF.
+for (const [version, source] of [['5.13.3', ''], ['5.13.4', 'export const unproven = (page) => page.kind === "pdf";']]) test(`Editar novo com o pending-notes.js da ${version}: abre, aplica e deixa o aviso à vista em PDF, foto e Word`, async (context) => {
   const hooks = registerHooks({
-    resolve: (specifier, parent, next) => (specifier === './pending-notes.js' && parent.parentURL?.endsWith('?aba-antiga')
-      ? { url: 'data:text/javascript,export function pendingNotes() {}', shortCircuit: true } : next(specifier, parent)),
+    resolve: (specifier, parent, next) => (specifier === './pending-notes.js' && parent.parentURL?.endsWith(`?aba-${version}`)
+      ? { url: `data:text/javascript,${encodeURIComponent(`export function pendingNotes() {}\n${source}`)}`, shortCircuit: true } : next(specifier, parent)),
   });
   context.after(() => hooks.deregister());
-  const { setupEditor } = await import('../web/js/editor.js?aba-antiga');
+  const { setupEditor } = await import(`../web/js/editor.js?aba-${version}`);
   const { find, element } = installDom(context, []);
   const saved = [];
   let left = 0;
-  // O que o viewer.js da 5.13.3 passa: sem warn, e o save não devolve aviso.
+  // O mínimo que o viewer.js antigo passa: sem warn, e o save não devolve aviso.
   const editor = setupEditor({ stage: element(), hint: element(), save: async (page, edits) => { saved.push([page.kind, edits.length]); }, confirm() {}, leave() { left++; editor.close(); }, zoom: { attach() {}, detach() {}, view() {}, layout() {} } });
   const edits = [{ type: 'rect', x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2, color: '#000000', width: 2, order: 1 }];
   for (const kind of ['pdf', 'photo', 'document']) {

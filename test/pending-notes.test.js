@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import dictionary from '../web/js/i18n-en.js';
-import { pendingNotes, coverNote } from '../web/js/pending-notes.js';
+import { pendingNotes, coverNote, unproven, unprovenEdits } from '../web/js/pending-notes.js';
 
 const NOTE = 'Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.';
 const RECT = { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 };
@@ -19,7 +19,8 @@ const picture = (more) => word(more, [{ type: 'text' }, { type: 'image' }]);
 const one = (list) => [list.map((_, i) => i)];
 const each = (list) => list.map((_, i) => [i]);
 
-// [caso, páginas, arquivos, a nota aparece, o selo (tarjas, tapado ou nenhum), "Sem metadados" pode, alguma edição tapou]
+// [caso, páginas, arquivos, a nota aparece, o selo das tarjas aparece, "Sem metadados" pode, alguma edição tapou, edições de
+// "em todas as páginas" por arquivo e posição]
 const CASES = [
   ['só foto', [photo()], one, false, '', true],
   ['foto com tarja', [photo({ redactions: [RECT] })], one, false, 'tarjas', true],
@@ -41,10 +42,18 @@ const CASES = [
   ['PDF dividido por intervalos', whole, () => [[0, 1], [2]], true, '', false],
   ['intervalo que deixa uma página do PDF de fora', whole, () => [[0, 1]], true, '', false],
   ['PDF com edição', [pdf(0, { edits: [EDIT] }), pdf(1), pdf(2)], one, false, '', false],
-  ['foto com edição', [photo({ edits: [EDIT] })], one, false, '', true],
-  ['Word com edição', [word({ edits: [EDIT] })], one, false, '', true],
-  ['foto em que uma edição tapou', [photo({ edits: [EDIT] })], one, false, 'tapado', true, true],
-  ['Word com imagem, tarja e edição que tapou', [picture({ redactions: [RECT], edits: [EDIT] })], one, false, 'tapado', true, true],
+  ['foto com edição', [photo({ edits: [EDIT] })], one, true, '', true],
+  ['Word com edição', [word({ edits: [EDIT] })], one, true, '', true],
+  ['foto com lista de edições vazia', [photo({ edits: [] })], one, false, '', true, false, [[[]]]],
+  ['foto com tarja e edição', [photo({ redactions: [RECT], edits: [EDIT] })], one, true, 'tarjas', true],
+  ['foto em que uma edição tapou', [photo({ edits: [EDIT] })], one, true, '', true, true],
+  ['Word com imagem, tarja e edição que tapou', [picture({ redactions: [RECT], edits: [EDIT] })], one, true, 'tarjas', true, true],
+  ['foto e Word, edição só na foto, tarja só no Word', [photo({ edits: [EDIT] }), word({ redactions: [RECT] })], one, true, 'tarjas', true, true],
+  ['duas fotos, edição só na segunda, um PDF por página', [photo(), photo({ edits: [EDIT] })], each, true, '', true],
+  ['duas fotos, a que tem edição fora dos intervalos', [photo(), photo({ edits: [EDIT] })], () => [[0]], false, '', true],
+  ['foto numerada em "em todas as páginas"', [photo()], one, true, '', true, false, [[[EDIT]]]],
+  ['PDF inteiro numerado em "em todas as páginas"', whole, one, false, '', false, false, [[[EDIT], [EDIT], [EDIT]]]],
+  ['foto com edição que não tapa, junto de um PDF inteiro', [photo({ edits: [EDIT] }), ...whole], one, true, '', false],
   ['PDF em que uma edição tapou', [pdf(0, { edits: [EDIT] }), pdf(1), pdf(2)], one, true, '', false, true],
   ['foto em que uma edição tapou, junto de um PDF inteiro', [photo({ edits: [EDIT] }), ...whole], one, true, '', false, true],
 ];
@@ -52,11 +61,10 @@ const CASES = [
 const SEALS = {
   '': ['', ''],
   tarjas: ['Tarjas conferidas: nada sob elas', 'Tarjas conferidas: não sobrou texto embaixo delas.'],
-  tapado: ['Conferido: nada sob as tarjas nem sob o que você tapou', 'Conferido: nada sob as tarjas nem sob o que você tapou.'],
 };
-for (const [name, list, split, note, kind, metadata, covered] of CASES) {
+for (const [name, list, split, note, kind, metadata, covered, extras] of CASES) {
   test(`cartão do resultado: ${name}`, () => {
-    assert.deepEqual(pendingNotes(list, split(list), covered), { hidden: note ? NOTE : '', seal: SEALS[kind][0], spoken: SEALS[kind][1], metadata });
+    assert.deepEqual(pendingNotes(list, split(list), covered, extras), { hidden: note ? NOTE : '', seal: SEALS[kind][0], spoken: SEALS[kind][1], metadata });
   });
 }
 
@@ -69,17 +77,29 @@ test('a cópia recusada por falta da medida, em inglês', () => {
     "Couldn't check what the edits covered on page {n}: the text was not copied. Try again.");
 });
 
-test('o aviso ao tapar: em foto e Word, que saiu do PDF; em página de PDF, só que ela sai como imagem', () => {
-  assert.equal(coverNote(photo()), 'O que você tapou sai do PDF.');
-  assert.equal(coverNote(word()), 'O que você tapou sai do PDF.');
+test('o aviso ao tapar: em página de PDF, que ela sai como imagem; em foto e Word, nenhum', () => {
+  assert.equal(coverNote(photo()), '');
+  assert.equal(coverNote(word()), '');
   assert.equal(coverNote(pdf(0)), 'Esta página vai sair como imagem, e o texto dela deixa de ser selecionável.');
-  assert.equal(dictionary[coverNote(photo())], 'What you covered is removed from the PDF.');
   assert.equal(dictionary[coverNote(pdf(0))], 'This page will come out as an image, and its text will no longer be selectable.');
+});
+
+test('o aviso à vista: no Editar, em toda página; no Tarjar, só em página de PDF', () => {
+  for (const page of [photo(), word(), pdf(0)]) assert.equal(unprovenEdits(page), true, page.kind);
+  assert.deepEqual([photo(), word(), pdf(0)].map(unproven), [false, false, true]);
+});
+
+test('as frases que prometiam a conferência do que foi tapado não existem mais no app, em português nem em inglês', () => {
+  const files = ['index.html', 'en/index.html', 'js/app.js', 'js/viewer.js', 'js/editor.js', 'js/pending-notes.js', 'js/i18n-en.js'];
+  for (const file of files) {
+    assert.doesNotMatch(readFileSync(new URL(`../web/${file}`, import.meta.url), 'utf8'),
+      /nem sob o que você tapou|O que você tapou sai do PDF|or under what you covered|What you covered is removed/, file);
+  }
 });
 
 test('o cartão e o leitor de tela usam as condições', () => {
   const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
-  assert.match(app, /const pending = pendingNotes\(list, groups, covers\.some\(/);
+  assert.match(app, /const pending = pendingNotes\(list, groups, covers\.some\(.*\), extras\);/);
   assert.match(app, /pending\.metadata && t\('Sem metadados'\)/);
   assert.match(app, /^ {6}pending\.seal,$/m);
   assert.match(app, /notes: \[pending\.hidden, /);

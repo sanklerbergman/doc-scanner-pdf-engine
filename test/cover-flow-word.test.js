@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { textWidth } from '../web/js/fonts.js';
 import { allPagesText } from '../web/js/edit-text.js';
-import { app, deps, state, open, generate, contents, until, said, copied, shown, drawn, allPages, words, ink, opaque, box, turned, nextOrder, SMALL, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
+import { app, deps, state, open, generate, contents, until, said, copied, shown, drawn, allPages, words, ink, opaque, box, turned, nextOrder, recognized, SMALL, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
 import { coverCases } from './helpers/cover-cases.js';
 
 coverCases('word');
@@ -23,7 +23,7 @@ for (const turn of [0, 90]) {
   });
 }
 for (const [turn, more] of [[0], [90], [0, true]]) {
-  test(`Word com imagem em que a cor só muda aos poucos, giro ${turn}${more ? ', e o texto tapado por outra edição' : ''}: a parte tapada sai branca no arquivo, com o aviso`, async () => {
+  test(`Word com imagem em que a cor só muda aos poucos, giro ${turn}${more ? ', e o texto tapado por outra edição' : ''}: a parte tapada sai branca no arquivo, com a nota`, async () => {
     const page = await open('word com imagem suave');
     page.rotation = turn;
     const at = page.layout.items.find((item) => item.type === 'image');
@@ -31,8 +31,9 @@ for (const [turn, more] of [[0], [90], [0, true]]) {
     const line = page.layout.items.find((item) => item.text === OPEN);
     const edits = [edit, ...(more ? [opaque(line.x - 2, line.y - 11, line.x + 90, line.y + 4)] : [])];
     assert.match(await deps.saveEdits(page, edits.map((each) => (turn ? turned(each) : each))), NOTE.word);
+    assert.ok(recognized(page), 'reconhecido');
     const { pictures, has } = await contents(await generate());
-    assert.match(said(), /Conferido/);
+    assert.match(said(), /Ainda não garantimos/);
     assert.equal(has(OPEN), !more, 'o texto');
     const photo = pictures.find((each) => each.width === 160);
     const level = (x, y) => photo.data[(y * 160 + x) * 4];
@@ -59,6 +60,7 @@ test('Word: ✓ dentro do quadradinho: nada muda na página', async () => {
   const sides = page.layout.items.filter((item) => item.type !== 'text');
   const [x, y] = ['x', 'y'].map((axis) => Math.min(...sides.map((item) => item[axis] ?? item[`${axis}1`])));
   assert.equal(await deps.saveEdits(page, [{ type: 'check', ...box(x + 1, y + 1, x + 11, y + 11), color: '#1d4ed8', order: nextOrder() }]), '');
+  assert.ok(!recognized(page));
   const file = await contents(await generate());
   assert.ok(file.has(OPEN) && !file.jpeg, 'texto selecionável');
   assert.doesNotMatch(said(), /Conferido/);
@@ -165,10 +167,11 @@ for (const font of ['Arial', 'Times New Roman']) {
     let covered = 0;
     for (const at of lettersAt(page, SMALL)) {
       if (!at.char.trim()) continue;
-      if (!await deps.saveEdits(page, [opaque(at.x0, at.y0 - 2, at.x1, at.y1 + 1)])) continue; // ponto e vírgula: quase sem tinta
+      await deps.saveEdits(page, [opaque(at.x0, at.y0 - 2, at.x1, at.y1 + 1)]);
+      if (!recognized(page)) continue; // ponto e vírgula: quase sem tinta
       covered++;
       assert.ok(!(await contents(await generate())).has(SMALL), at.char);
-      assert.match(said(), /Conferido/);
+      assert.match(said(), /Ainda não garantimos/);
     }
     assert.ok(covered > 25, `${covered} letras`);
   });

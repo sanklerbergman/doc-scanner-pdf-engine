@@ -1,7 +1,7 @@
 // Os casos que toda página tem de passar (#54), um tipo de página por arquivo de teste (cover-flow-*.test.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { app, deps, state, open, generate, contents, until, said, words, opaque, box, turned, copied, allPages, nextOrder, SECRET, OPEN, COVER, KEEP, NOTE } from './cover-flow.js';
+import { app, deps, state, open, generate, contents, until, said, words, opaque, box, turned, copied, allPages, nextOrder, recognized, SECRET, OPEN, COVER, KEEP, NOTE } from './cover-flow.js';
 
 // ---------- Preencher: a linha e o quadradinho ----------
 const FILL = {
@@ -18,6 +18,12 @@ const OUTPUTS = {
 
 /** @param {'pdf' | 'scan' | 'photo' | 'word'} kind */
 export function coverCases(kind) {
+  // A nota de quem tem uma edição que não tapa nada: em foto e Word, aparece (#81); em página de PDF, não.
+  const checkNote = () => {
+    if (kind === 'pdf' || kind === 'scan') assert.doesNotMatch(said(), /Ainda não garantimos/);
+    else assert.match(said(), /Ainda não garantimos/);
+    assert.doesNotMatch(said(), /onferid/);
+  };
   test(`${kind}: a busca acha o texto no arquivo sem edição`, async () => {
     await open(kind);
     const file = await contents(await generate());
@@ -27,12 +33,14 @@ export function coverCases(kind) {
     test(`${kind}: ${name}: o que ficou embaixo não está no arquivo`, async () => {
       const page = await open(kind);
       assert.match(await deps.saveEdits(page, edits(kind === 'photo' ? 2 : 1)), NOTE[kind]);
+      assert.ok(recognized(page), 'reconhecido');
       const file = await contents(await generate());
       assert.ok(!file.has(SECRET), 'texto');
       assert.equal(file.red, 0, 'pontos vermelhos');
       if (kind === 'word') assert.ok(file.has(OPEN), 'o resto continua como texto');
       else assert.ok(file.jpeg && !file.has(OPEN), 'a página é uma imagem');
-      assert.match(said(), kind === 'pdf' || kind === 'scan' ? /Ainda não garantimos/ : /Conferido: nada sob as tarjas nem sob o que você tapou/);
+      assert.match(said(), /Ainda não garantimos/);
+      assert.doesNotMatch(said(), /onferid/, 'sem selo');
     });
   }
   test(`${kind}: texto do Editar em cima do outro: o antigo não sai ao copiar nem extrair`, async () => {
@@ -49,7 +57,8 @@ export function coverCases(kind) {
       const file = await contents(await generate());
       if (kind === 'pdf' || kind === 'word') assert.ok(file.has(SECRET) && file.has(OPEN) && !file.jpeg, 'texto selecionável');
       else assert.ok(file.red > 100);
-      assert.doesNotMatch(said(), /Ainda não garantimos|Conferido/);
+      assert.ok(!recognized(page), 'nada reconhecido');
+      checkNote();
     });
   }
   test(`${kind}: "Rascunho" e uma imagem opaca por cima: ele não está no arquivo`, async () => {
@@ -75,7 +84,8 @@ export function coverCases(kind) {
       const file = await contents(await generate());
       if (kind === 'pdf') assert.ok(file.has(SECRET) && file.has('Nome: ____') && !file.jpeg, 'texto selecionável');
       if (kind === 'word') assert.ok(file.has('Nome:') && file.has('____') && !file.jpeg, 'texto selecionável');
-      assert.doesNotMatch(said(), /Ainda não garantimos|Conferido/);
+      assert.ok(!recognized(page), 'nada reconhecido');
+      checkNote();
     });
   }
   test(`${kind}: sobrou no arquivo o que foi tapado: o PDF não sai`, async () => {
@@ -156,6 +166,7 @@ export function coverCases(kind) {
       const note = await deps.saveEdits(page, [opaque(102, 206, 158, 252)]);
       if (kind === 'pdf') assert.equal(note, '', 'com texto selecionável a perder, não conta');
       else assert.match(note, NOTE[kind]);
+      assert.equal(recognized(page), kind !== 'pdf');
     });
   }
 }

@@ -185,7 +185,7 @@ export async function open(kind, count = 1, file = FILES[kind]()) {
   const input = app.find('#file-input');
   input.files = [file];
   await input.fire('change');
-  await until(() => /adicionada/.test(said()), kind);
+  await until(() => /adicionada|\d (?:image|page)s? added/.test(said()), kind);
   const { page } = deps.step(null, 1);
   assert.equal(deps.step(null, count + 1), null, 'nenhuma página a mais');
   return page;
@@ -196,14 +196,14 @@ export async function add(kind) {
   const input = app.find('#file-input');
   input.files = [FILES[kind]()];
   await input.fire('change');
-  await until(() => /adicionada/.test(said()), kind);
+  await until(() => /adicionada|\d (?:image|page)s? added/.test(said()), kind);
 }
 export async function generate(choice = {}) {
   for (const [id, value] of Object.entries(choice)) app.find(id)[typeof value === 'boolean' ? 'checked' : 'value'] = value;
   app.files.length = 0;
   app.find('#status').textContent = '';
   await app.find('#generate').fire('click');
-  await until(() => /PDFs? prontos?|não foi gerado|deu errado|Não deu/.test(said()), 'gerar');
+  await until(() => /PDFs? prontos?|PDFs? ready|não foi gerado|deu errado|Não deu/.test(said()), 'gerar');
   assert.ok(app.files.length, said());
   const files = await Promise.all(app.files.map(async (file) => new Uint8Array(await file.arrayBuffer())));
   return files.length > 1 ? files : files[0];
@@ -270,7 +270,9 @@ export const KEEP = {
     { type: 'highlight', ...box(36, 80, 165, 106), tint: '#33cc66', order: order++ }, { ...watermarkEdit('CÓPIA'), order: order++ },
   ],
 };
-export const NOTE = { pdf: /sair como imagem/, scan: /sair como imagem/, photo: /^O que você tapou sai do PDF\.$/, word: /^O que você tapou sai do PDF\.$/ };
+export const NOTE = { pdf: /sair como imagem/, scan: /sair como imagem/, photo: /^$/, word: /^$/ }; // em foto e Word, só o aviso à vista (#81)
+/** Se o app reconheceu que uma edição tapou conteúdo da página. */
+export const recognized = (page) => !!page.cover?.value;
 
 export const turned = ({ x0, y0, x1, y1, ...rest }) => ({ ...rest, x0: 1 - y1, y0: x0, x1: 1 - y0, y1: x1 }); // 90° no sentido horário
 /** O "Copiar texto" da tela cheia. */

@@ -1,4 +1,4 @@
-// Aviso fixo do Editar, do Tarjar, do Substituir e do Trocar texto em página de PDF (#54): nos
+// Aviso fixo do Editar, em toda página (#81), e do Tarjar, do Substituir e do Trocar texto, em página de PDF (#54): nos
 // dois idiomas, à vista assim que o modo abre e fora dele escondido.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -32,15 +32,15 @@ function openEditor(context, missing = []) {
 const BASE = { blob: new Blob([]), width: 595, height: 842 };
 const EDIT = { type: 'rect', x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2, color: '#000000', width: 2, order: 1 };
 
-test('aviso do Editar: aparece em página de PDF, com ou sem edição, e não em foto e Word; some ao fechar', async (context) => {
+test('aviso do Editar: aparece em página de PDF, foto e Word, com ou sem edição; some ao fechar', async (context) => {
   const { find, editor } = openEditor(context);
   const note = find('#edit-note');
   for (const kind of ['pdf', 'photo', 'document']) {
     for (const edits of [undefined, [EDIT]]) {
       const name = `${kind}, ${edits ? 'com' : 'sem'} edição`;
       await editor.open({ kind, edits }, BASE, () => true);
-      assert.equal(note.hidden, kind !== 'pdf', `ao abrir (${name})`);
-      assert.equal(find('#edit-tools').getAttribute('aria-describedby'), kind === 'pdf' ? 'edit-note' : null, name);
+      assert.equal(note.hidden, false, `ao abrir (${name})`);
+      assert.equal(find('#edit-tools').getAttribute('aria-describedby'), 'edit-note', name);
       editor.close();
       assert.equal(note.hidden, true, `escondido fora do Editar (${name})`);
     }
