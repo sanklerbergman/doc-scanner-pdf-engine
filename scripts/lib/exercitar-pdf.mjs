@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { parentPort } from 'node:worker_threads';
 import { openPdf, copyPages, PdfError } from '../../web/js/pdf-reader.js';
 import { unusedObjects } from '../../web/js/pdf-usage.js';
+import { pagesToDraw, hiddenLeft } from '../../web/js/pdf-view.js';
 import { compressObjects, compressibleBytes } from '../../web/js/pdf-compress.js';
 import { buildPdf, layoutPage } from '../../web/js/pdf.js';
 import { appendBlocker, buildAppendToSign } from '../../web/js/pdf-append.js';
@@ -80,9 +81,13 @@ function sampleValue(field) {
 // Copia as páginas (girando uma sim, outra não, como o app permite), monta o PDF e reabre com o leitor. fill: os campos
 // do formulário (pdf-form.js), como o app passa sempre: os preenchidos e os que outro programa não desenhou (#16).
 async function rebuild(doc, indices, replace, ocr, edits, fill = doc.form?.fill()) {
-  // A página que não dá para saber o que usa sai como imagem, como no app.
-  const copy = copyPages(doc, indices.filter((index) => !doc.unreadable.has(index)), { replace, ocr, edits, fill });
-  const out = buildPdf(indices.map((index, i) => (doc.unreadable.has(index)
+  // A página que não dá para saber o que usa, e a que divide com outra o que só mostra em parte, saem como imagem, como no app.
+  const readable = indices.filter((index) => !doc.unreadable.has(index));
+  const hidden = [...doc.pages.keys()].filter((index) => !indices.includes(index));
+  const drawn = await pagesToDraw(doc, readable, hidden);
+  const copied = readable.filter((index) => !drawn.has(index));
+  const copy = copyPages(doc, copied, { replace, ocr, edits, fill });
+  const out = buildPdf(indices.map((index, i) => (!copied.includes(index)
     ? { jpeg: SMALL_JPEG, ...layoutPage(16, 24, 'letter', 0) }
     : { copy: { source: copy, page: copy.pages.get(index) }, rotation: (i % 2) * 90 })));
   let again;
@@ -94,6 +99,9 @@ async function rebuild(doc, indices, replace, ocr, edits, fill = doc.form?.fill(
   if (again.pages.length !== indices.length) throw new OutputError(`o PDF gerado tem ${again.pages.length} páginas, e não ${indices.length}`);
   const left = unusedObjects(again);
   if (left.length) throw new OutputError(`o PDF gerado tem o que nenhuma página usa: ${left.slice(0, 5).join(', ')}`);
+  const partly = await hiddenLeft(again, [{ doc, hidden, pages: indices.flatMap((index, i) => (copied.includes(index) ? [i] : [])),
+    versions: [...replace ?? []].map(([num, { data }]) => [data, doc.object(num).data]) }]);
+  if (partly.length) throw new OutputError(`a conferência recusou o que a escolha das páginas deixou passar: ${partly.slice(0, 5).join(', ')}`);
   return out;
 }
 
