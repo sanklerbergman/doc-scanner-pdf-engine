@@ -25,6 +25,7 @@ import './all-pages-text.js'; // numeração, cabeçalho e rodapé (fase 2)
 import './watermark.js'; // marca d'água em todas as páginas (fase 3)
 import { forgetMedia, keepImages } from './edit-media.js';
 import { pendingNotes } from './pending-notes.js';
+import { requireDrawn } from './drawn-page.js';
 import './rubric.js'; // rubrica em todas as páginas (fase 4)
 
 // O site oficial já proíbe ser embutido em outro pelo cabeçalho frame-ancestors (web/_headers). Esta checagem
@@ -647,10 +648,10 @@ async function saveFormValues(page, changes, { empty = [], invalid = [] } = {}) 
 // edições (false no modo Editar, que as desenha à parte).
 async function drawPdfPage(page, maxSide, { redact = true, edits = true } = {}) {
   const tools = await loadPdfTools();
-  const { canvas, real } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
+  const { canvas, real, missing } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
     maxSide, rotation: page.rotation, number: page.number,
   });
-  page.drawn = real;
+  page.drawn = real && !missing;
   try {
     paintOver(canvas, page, { redact, edits });
     return await canvasToBlob(canvas, 'image/png');
@@ -1050,7 +1051,7 @@ const viewer = setupViewer({
       .catch(() => null);
     return page.formHint;
   },
-  viewHint: (page) => (page.kind === 'pdf' && !page.drawn
+  viewHint: (page) => (page.kind === 'pdf' && !page.drawn && !pdfAsImage(page)
     ? t('Não deu para desenhar esta página aqui, mas no PDF novo ela sai igualzinha ao original.')
     : null),
   renderOriginal: (page) => canvasToBlob(
@@ -2027,8 +2028,11 @@ const fontError = (pdfa = true) => Object.assign(new Error(pdfa
 // @returns {Promise<{words: object[], hasText: boolean}>} words: medidas na página como aparece no app
 async function recognizePdfPage(engine, page) {
   const scan = await readPdfPage(engine, page);
+  if (scan.missing) throw drawError(page);
   return { words: scan.words ? await scan.words : [], hasText: scan.hasText };
 }
+
+const drawError = (page) => pdfPageError(t('Não deu para desenhar a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.', { n: state.pages.indexOf(page) + 1, name: page.name }));
 
 // O mesmo, sem esperar a leitura: volta assim que o OCR copiou os pixels, com a leitura em andamento.
 // @param {(page: object) => Promise<object>} engine devolve o motor do OCR quando é a vez da página
@@ -2046,11 +2050,11 @@ async function readPdfPage(engine, page, always = false) {
     hasText = items.length > 0;
     if (hasText && !always) return { hasText };
   }
-  const { canvas, real } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
+  const { canvas, real, missing } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
     maxSide: OCR_SIDE, rotation: page.rotation, number: page.number,
   });
   try {
-    if (!real) throw pdfPageError(t('Não deu para desenhar a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.', { n: number, name: page.name }));
+    if (!real) throw drawError(page);
     if (redacted) paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height);
     // Resolução do desenho, em pontos por polegada: a largura da página como aparece, em pontos.
     const width = page.rotation % 180 !== 0 ? page.size.height : page.size.width;
@@ -2058,7 +2062,7 @@ async function readPdfPage(engine, page, always = false) {
     const words = reader.recognize(canvas, { dpi: canvas.width / (width / 72) })
       .then((list) => (redacted ? filterWords(list, page.redactions) : list));
     words.catch(() => {}); // a falha aparece para quem espera a leitura
-    return { hasText, words };
+    return { hasText, words, missing };
   } finally {
     canvas.width = canvas.height = 0;
   }
@@ -2075,16 +2079,12 @@ function scannedWords(list, doc) {
 // e entra no PDF como foto. Sem o desenho de verdade (só o cartão), não dá para tarjar: nada sai.
 async function rasterizePdfPage(page, quality) {
   const tools = await loadPdfTools();
-  const { canvas, real } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
+  const { canvas, real, missing } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
     maxSide: quality.maxSide, rotation: page.rotation, number: page.number,
   });
   try {
     const where = { n: state.pages.indexOf(page) + 1, name: page.name };
-    if (!real) {
-      throw redactionError(page.redactions?.length
-        ? t('Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.', where)
-        : t('Não deu para desenhar a página {n} (do PDF {name}), que só pode sair como imagem: o PDF não foi gerado.', where));
-    }
+    requireDrawn({ real, missing }, where, !!page.redactions?.length);
     if (page.redactions?.length) paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height);
     const jpeg = new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer());
     const sideways = page.rotation % 180 !== 0;

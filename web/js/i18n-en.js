@@ -379,6 +379,7 @@ export default {
   'Não deu para desenhar a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.': 'Couldn\'t draw page {n} (from the PDF {name}) to recognize its text. Check your connection and try again.',
   'Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}) to redact it: the PDF was not created.',
   'Não deu para desenhar a página {n} (do PDF {name}), que só pode sair como imagem: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}), which can only go out as an image: the PDF was not created.',
+  'Não deu para desenhar uma imagem da página {n} (do PDF {name}). O PDF não foi gerado, para ela não sair em branco. Tire essa página e gere de novo.': 'Couldn\'t draw an image on page {n} (from {name}). The PDF wasn\'t created, so the image wouldn\'t come out blank. Remove that page and try again.',
   'Não deu para separar o que cada página deste PDF usa.': 'Couldn\'t tell what each page of this PDF uses.',
   'Não deu para conferir o PDF pronto: ele não foi gerado. Se forem muitas páginas, tente gerar em partes.': 'Couldn\'t check the finished PDF, so it was not created. If it has many pages, try creating it in parts.',
   'Não deu para conferir o PDF pronto. Confira a conexão e tente de novo: o PDF não foi gerado.': 'Couldn\'t check the finished PDF. Check your connection and try again: the PDF was not created.',

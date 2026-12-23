@@ -19,7 +19,8 @@ const MAX_FILE = 200 * 1024 * 1024;
 let renderer; // pdf-render.js, com o PDF.js
 
 /**
- * Desenha uma página do PDF. Devolve {canvas, real}: real = false quando saiu só o cartão.
+ * Desenha uma página do PDF. Devolve {canvas, real}: real = false quando saiu só o cartão;
+ * missing = true quando uma imagem da página não deu para desenhar.
  * Página com valores no formulário sai como vai ficar no PDF novo (filledPage).
  * @param {object} doc documento do pdf-reader
  * @param {{index: number, width: number, height: number}} page
@@ -33,11 +34,11 @@ export async function drawPdfPage(doc, page, options) {
     const canvas = filled
       ? await renderPdfPage(filled, filled.bytes, 0, options)
       : await renderPdfPage(doc, doc.previewBytes ?? doc.bytes, page.index, options);
-    return { canvas, real: true };
+    return { canvas, real: true, missing: !!canvas.missing };
   } catch (err) {
     console.warn('Página de PDF sem desenho:', err);
     renderer = undefined; // tenta de novo na próxima (ex.: sem rede e sem cache na primeira vez)
-    return { canvas: drawPdfCard(page, options), real: false };
+    return { canvas: drawPdfCard(page, options), real: false, missing: false };
   }
 }
 

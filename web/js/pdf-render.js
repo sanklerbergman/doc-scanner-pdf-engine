@@ -5,14 +5,17 @@
 // da página, incluindo connect-src 'none' (mesmo truque do Worker dos filtros, em imaging.js). WebAssembly e
 // XFA ficam desligados e os scripts do PDF nunca rodam.
 import * as pdfjs from '../vendor/pdfjs/pdf.min.js';
+import { MISSED } from './pdf-warnings.js';
 
 let started = false;
+let port; // o worker, para o PDF.js
 let failed; // rejeita se o módulo do worker não carregar
 function startWorker() {
   if (started) return;
   started = true;
   const url = new URL('../vendor/pdfjs/pdf.worker.min.js', import.meta.url).href;
-  const entry = new Blob([`import ${JSON.stringify(url)};`], { type: 'text/javascript' });
+  const warnings = new URL('./pdf-warnings.js', import.meta.url).href;
+  const entry = new Blob([`import { reportMissedImages } from ${JSON.stringify(warnings)}; import ${JSON.stringify(url)}; reportMissedImages();`], { type: 'text/javascript' });
   const worker = new Worker(URL.createObjectURL(entry), { type: 'module' });
   // Se o módulo não carregar (sem rede e sem cache, por exemplo), o PDF.js esperaria o worker para sempre e a
   // leitura do PDF não terminaria. Assim, as leituras pendentes falham (a página aparece como cartão) e a
@@ -29,7 +32,9 @@ function startWorker() {
     worker.addEventListener('message', () => worker.removeEventListener('error', onError), { once: true });
   });
   failed.catch(() => {});
-  pdfjs.GlobalWorkerOptions.workerPort = worker;
+  worker.addEventListener('message', ({ data }) => { if (data?.type === MISSED) missed++; });
+  // O worker avisa tudo (pdf-warnings.js escolhe o que interessa); na tela, só os erros.
+  port = new pdfjs.PDFWorker({ port: worker, verbosity: pdfjs.VerbosityLevel.WARNINGS });
 }
 
 const documents = new Map(); // chave (documento do pdf-reader) → promessa do documento do PDF.js
@@ -39,6 +44,7 @@ function load(key, bytes) {
     startWorker();
     const task = pdfjs.getDocument({
       data: bytes.slice(), // o PDF.js transfere o buffer para o worker: manda uma cópia
+      worker: port,
       useWasm: false,
       enableXfa: false,
       useSystemFonts: true,
@@ -55,14 +61,41 @@ function load(key, bytes) {
   return documents.get(key);
 }
 
+// ---------- Imagem que não saiu no desenho ----------
+// O PDF.js desenha o resto da página e só registra no console a imagem que não conseguiu abrir. Dá para saber por dois
+// caminhos: o aviso do worker (pdf-warnings.js), e a imagem guardada como null na página ou no documento (a segunda página
+// que usa a mesma imagem não avisa de novo). O aviso não diz a página, então o que abre imagem roda um de cada vez.
+let missed = 0; // avisos do worker até agora
+let line = Promise.resolve();
+function oneAtATime(run) {
+  const job = line.then(run);
+  line = job.catch(() => {});
+  return job;
+}
+
+// Um nome dentro dos argumentos dos operadores (o desenho de um padrão leva os dele dentro).
+const mentions = (value, names, depth = 0) => (typeof value === 'string' ? names.has(value)
+  : !!value && typeof value === 'object' && !ArrayBuffer.isView(value) && depth < 12
+    && Object.values(value).some((each) => mentions(each, names, depth + 1)));
+
+async function missesImage(page) {
+  for (const [, data] of page.objs) if (data === null) return true;
+  // Imagem usada em várias páginas fica no documento: só conta na página que a usa.
+  const names = new Set([...page.commonObjs].filter(([, data]) => data === null).map(([name]) => name));
+  return names.size > 0 && mentions((await page.getOperatorList()).argsArray, names);
+}
+
 /**
  * Desenha uma página num canvas novo, com o lado maior em maxSide pixels.
  * @param {object} key identifica o PDF (o documento do pdf-reader)
  * @param {Uint8Array} bytes o arquivo inteiro
  * @param {number} index página, a partir de 0
  * @param {{maxSide: number, rotation?: number}} options rotation: giro extra pedido no app
+ * @returns {Promise<HTMLCanvasElement & {missing: boolean}>} missing: alguma imagem da página ficou fora do desenho
  */
-export async function renderPdfPage(key, bytes, index, { maxSide, rotation = 0 }) {
+export const renderPdfPage = (...args) => oneAtATime(() => draw(...args));
+
+async function draw(key, bytes, index, { maxSide, rotation = 0 }) {
   const doc = await load(key, bytes);
   const page = await doc.getPage(index + 1);
   try {
@@ -75,8 +108,10 @@ export async function renderPdfPage(key, bytes, index, { maxSide, rotation = 0 }
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const before = missed;
     // Anotações com aparência (campo preenchido, carimbo) entram no desenho, como no PDF novo.
     await page.render({ canvasContext: ctx, canvas, viewport, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
+    canvas.missing = missed > before || await missesImage(page);
     return canvas;
   } finally {
     page.cleanup();
@@ -126,7 +161,7 @@ export async function pageTextItems(key, bytes, index, { fonts = false } = {}) {
     const viewport = page.getViewport({ scale: 1 });
     const { items, styles } = await page.getTextContent();
     if (fonts && items.some((item) => item.str?.trim() && item.fontName && !page.commonObjs.has(item.fontName))) {
-      await page.getOperatorList();
+      await oneAtATime(() => page.getOperatorList());
     }
     const fontNameOf = (id) => (id && page.commonObjs.has(id) ? page.commonObjs.get(id)?.name ?? '' : '');
     return {
