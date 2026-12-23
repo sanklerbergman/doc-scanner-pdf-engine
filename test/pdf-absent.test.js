@@ -3,6 +3,7 @@
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { openPdf, PdfStream } from '../web/js/pdf-reader.js';
@@ -11,6 +12,7 @@ import { protectPdf } from '../web/js/pdf-crypt.js';
 import { buildAppendToSign } from '../web/js/pdf-append.js';
 import { startApp } from './helpers/app.js';
 import { stopRenderer } from './helpers/pdfjs.js';
+import { keepWarnings } from './helpers/pdfjs-warnings.js';
 import { makeRawPdf } from './helpers/pdf.js';
 import { pixelsOf } from './helpers/canvas.js';
 
@@ -18,31 +20,16 @@ const PASSWORD = 'senha-de-teste';
 const STAMP = new Uint8Array(readFileSync(new URL('fixtures/imagens/folha.jbig2', import.meta.url)));
 let app;
 let deps; // o que o app entrega à tela cheia
+let openTab = null; // o pdf-open.js de uma aba aberta na versão anterior
 before(async () => {
   app = await startApp({ swap: {
     'viewer.js': (real) => ({ setupViewer: (given) => { deps = given; return real.setupViewer(given); } }),
-    'pdf-open.js': (real) => ({ openPdfFile: (file) => real.openPdfFile(file, /senha/.test(file.name) ? PASSWORD : null) }),
+    'pdf-open.js': (real) => ({
+      openPdfFile: (file) => real.openPdfFile(file, /senha/.test(file.name) ? PASSWORD : null),
+      drawPdfPage: (...args) => (openTab ?? real).drawPdfPage(...args),
+    }),
   } });
-  // No navegador, cada worker do PDF.js tem o próprio canal e o próprio nível de avisos. Aqui todos dividem o processo: o da
-  // conferência das tarjas toma os dois do que desenha as páginas, e depois do primeiro PDF com tarja o desenho que falta
-  // passaria sem aviso. Estes testes não provariam nada.
-  const { Worker } = globalThis;
-  globalThis.Worker = class extends Worker {
-    constructor(...args) {
-      const { postMessage } = globalThis;
-      super(...args);
-      this.giveBack = () => { if (postMessage) globalThis.postMessage = postMessage; };
-    }
-
-    postMessage(message, ...rest) {
-      super.postMessage(message?.action === 'configure' ? { ...message, data: { ...message.data, verbosity: 1 } } : message, ...rest);
-    }
-
-    terminate() {
-      super.terminate();
-      this.giveBack();
-    }
-  };
+  keepWarnings();
 });
 after(stopRenderer);
 // Cada PDF gerado tem uns 10 MB em Blob, que o Node não conta como memória para limpar: sem isto, o teste passa de 2 GB.
@@ -250,4 +237,33 @@ const DOUBTS = {
 };
 for (const [what, make] of Object.entries(DOUBTS)) {
   test(`na dúvida, recusado: ${what}`, () => refuses(make()));
+}
+
+// ---------- Aba aberta na versão anterior ----------
+
+// Os módulos que a aba já carregou continuam os antigos. O antigo aqui é o de agora só com os nomes que a versão no ar exporta.
+const LIVE = JSON.parse(readFileSync(new URL('fixtures/versao-no-ar.json', import.meta.url), 'utf8'));
+for (const [old, gone, works] of [['pdf-usage.js', 'walker', false], ['pdf-append.js', 'write', false], ['pdf-render.js', 'discard', true]]) {
+  test(`aba aberta na versão anterior, com o ${old} dela: ${works ? 'o PDF sai' : 'a página com tarja é recusada com a mensagem, como antes'}`, async (context) => {
+    const exports = LIVE.modules[old].exports.filter((name) => name !== gone); // depois de publicar, a versão no ar já tem o nome
+    const url = new URL(`../web/js/${old}`, import.meta.url).href;
+    let used = 0;
+    const hooks = registerHooks({ resolve(specifier, parent, next) {
+      if (!parent.parentURL?.endsWith(`?aba=${old}`)) return next(specifier, parent);
+      if (specifier === './pdf-absent.js') return { ...next(specifier, parent), url: new URL(`../web/js/pdf-absent.js?aba=${old}`, import.meta.url).href };
+      if (specifier !== `./${old}`) return next(specifier, parent);
+      used++;
+      return { url: `data:text/javascript,${encodeURIComponent(`export { ${exports.join(', ')} } from '${url}';`)}`, format: 'module', shortCircuit: true };
+    } });
+    context.after(() => { hooks.deregister(); openTab = null; });
+    openTab = await import(`../web/js/pdf-open.js?aba=${old}`);
+    const bytes = makeRawPdf(sheets(ABSENT['o nome não está na lista'])).bytes;
+    if (works) {
+      await deps.saveRedactions(await open(bytes), [COVER]);
+      assert.equal((await generate()).length, 1, said());
+    } else {
+      await refuses(bytes);
+    }
+    assert.ok(used, `o ${old} antigo foi usado`);
+  });
 }

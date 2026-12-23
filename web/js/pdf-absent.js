@@ -3,13 +3,20 @@
 // app separa os dois casos: só sai a chamada do que com certeza não existe, e a página é desenhada de novo, sem ela. Se
 // ainda faltar alguma coisa nesse desenho, a página continua recusada. O aviso da #68 não muda.
 //
-// Não existe: o nome não está na lista do bloco (e em nenhuma outra que a página alcança ele é algo), ou aponta para um objeto que a tabela do arquivo não
-// tem e que uma busca nos bytes também não acha, nem solto nem dentro de um pacote de objetos. Todo o resto é dúvida, e na
-// dúvida a chamada fica: objeto na tabela que não deu para ler, tabela refeita, pacote ou conteúdo ilegível.
+// Não existe: o nome não está na lista do bloco (e em nenhuma outra que a página alcança ele é algo), ou aponta para um
+// objeto que a tabela do arquivo não tem e que uma busca nos bytes também não acha, nem solto nem dentro de um pacote de
+// objetos. Todo o resto é dúvida, e na dúvida a chamada fica: objeto na tabela que não deu para ler, tabela refeita, pacote
+// ou conteúdo ilegível.
 import { PdfDict, PdfRef, PdfStream, isName, copyPages } from './pdf-reader.js';
-import { Unreadable, walker, decodeContent, contentNames, readContent, pageContents, annotationForms, current, sameBytes } from './pdf-usage.js';
-import { write } from './pdf-append.js';
+import { Unreadable, decodeContent, contentNames, readContent, pageContents, current, sameBytes } from './pdf-usage.js';
+import * as usage from './pdf-usage.js';
+import * as append from './pdf-append.js';
 import { buildPdf } from './pdf.js';
+
+// A aba aberta antes da atualização pode ter estes dois módulos na versão anterior, sem estes nomes: aí nada é tirado, e a
+// página com tarja continua recusada, como antes, até a aba ser recarregada.
+const { walker, annotationForms } = usage;
+const { write } = append;
 
 const DOUBT = Symbol('dúvida');
 const CHUNK = 1 << 20;
@@ -201,6 +208,7 @@ function appended(doc, changed) {
  * @returns {Promise<{bytes: Uint8Array, index: number} | null>} null: nada a tirar com certeza
  */
 export async function withoutAbsent(doc, index, copied) {
+  if (!walker || !annotationForms || !write) return null;
   try {
     if (!copied) {
       const plain = Object.create(doc, { layers: { value: null } }); // o PDF.js cuida sozinho das camadas ocultas

@@ -59,7 +59,7 @@ async function drawWithoutAbsent(doc, index, copied, options) {
   } catch (err) {
     console.warn('Página de PDF sem o segundo desenho:', err);
   } finally {
-    if (clean) discard(clean).catch(() => {});
+    if (clean) discard?.(clean).catch(() => {});
   }
   return null;
 }
