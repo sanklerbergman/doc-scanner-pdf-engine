@@ -336,6 +336,14 @@ export function release(key) {
   promise.then((doc) => doc.destroy()).catch(() => {});
 }
 
+// Fecha um PDF que não vai ser desenhado de novo, com o que o worker guarda dele (o segundo desenho de pdf-open.js). Só
+// depois que o desenho termina.
+export async function discard(key) {
+  const promise = documents.get(key);
+  documents.delete(key);
+  await (await promise)?.loadingTask.destroy();
+}
+
 // Libera a memória dos PDFs (ao limpar a lista).
 export function releaseAll() {
   for (const promise of documents.values()) promise.then((doc) => doc.destroy()).catch(() => {});

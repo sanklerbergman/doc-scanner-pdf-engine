@@ -111,7 +111,7 @@ export function appendBlocker(doc) {
 }
 
 // Valor do PDF original → texto, com as referências apontando para os mesmos objetos de antes.
-function write(value) {
+export function write(value) {
   if (value instanceof PdfRef) return `${value.num} ${value.gen} R`;
   if (value instanceof PdfName) return formatName(value.value);
   if (value instanceof PdfString) return formatString(value.bytes);

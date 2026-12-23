@@ -438,7 +438,7 @@ export const current = (doc, stream) => doc.layers?.streams.get(stream) ?? strea
  * @param {{role: (value: object, role: string, glyph?: boolean) => void, use: (map: PdfDict, name: string) => void,
  *   names: (stream: PdfStream) => Record<string, Set<string>> | null, failed: () => void}} on
  */
-function walker(doc, on) {
+export function walker(doc, on) {
   const seen = new Map(); // conteúdo → listas com que já foi lido, com os nomes que cada uma não tem
   let page = null; // a lista da página: vários leitores procuram nela o nome que falta na lista do bloco
   let missed = new Set(); // as faltas já procuradas nesta página
@@ -615,7 +615,7 @@ export function flattenAnnotations(doc, page, fill) {
 }
 
 // Todos os desenhos das anotações da página que a cópia pode pôr nela: os estados todos (a caixa pode ser marcada no app).
-function annotationForms(doc, page) {
+export function annotationForms(doc, page) {
   const annots = doc.resolve(page.node.get('Annots'));
   const out = [];
   for (const ref of Array.isArray(annots) ? annots.slice(0, 2000) : []) {

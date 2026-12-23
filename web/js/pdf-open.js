@@ -34,12 +34,34 @@ export async function drawPdfPage(doc, page, options) {
     const canvas = filled
       ? await renderPdfPage(filled, filled.bytes, 0, options)
       : await renderPdfPage(doc, doc.previewBytes ?? doc.bytes, page.index, options);
-    return { canvas, real: true, missing: !!canvas.missing };
+    const whole = canvas.missing ? await drawWithoutAbsent(doc, page.index, !!filled || !!doc.previewBytes, options) : null;
+    if (whole) canvas.width = canvas.height = 0;
+    return { canvas: whole ?? canvas, real: true, missing: !whole && !!canvas.missing };
   } catch (err) {
     console.warn('Página de PDF sem desenho:', err);
     renderer = undefined; // tenta de novo na próxima (ex.: sem rede e sem cache na primeira vez)
     return { canvas: drawPdfCard(page, options), real: false, missing: false };
   }
+}
+
+// Faltou alguma coisa no desenho: pode ser só a citação de um desenho que não existe no arquivo, e aí não há nada para
+// mostrar (#75). Desenha de novo sem ela (pdf-absent.js). null: ainda falta, ou não dá para ter certeza do que falta.
+async function drawWithoutAbsent(doc, index, copied, options) {
+  const { renderPdfPage, discard } = await renderer;
+  let clean = null;
+  try {
+    const { withoutAbsent } = await import('./pdf-absent.js');
+    clean = await withoutAbsent(doc, index, copied);
+    if (!clean) return null;
+    const canvas = await renderPdfPage(clean, clean.bytes, clean.index, options);
+    if (!canvas.missing) return canvas;
+    canvas.width = canvas.height = 0;
+  } catch (err) {
+    console.warn('Página de PDF sem o segundo desenho:', err);
+  } finally {
+    if (clean) discard(clean).catch(() => {});
+  }
+  return null;
 }
 
 // Página com valores no formulário (preenchidos no app, ou desenhados de novo quando outro programa não desenhou, #16):
