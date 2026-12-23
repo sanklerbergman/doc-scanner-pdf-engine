@@ -137,6 +137,16 @@ test('JPEG com metadado e sem orientação: sem recompressão, com os mesmos pix
   assert.deepEqual(browser.encoded, []);
 });
 
+test('perfil de cor: fica no JPEG, que não é redesenhado', async () => {
+  install();
+  const [bytes, [mark]] = EXAMPLES['perfil de cor e EXIF'];
+  assert.ok(latin1(bytes).includes(mark));
+  const [item] = imagesOf((await open(docxWith({ 'a.jpg': bytes }, [['a.jpg', 160, 240]]))).pages);
+  assert.deepEqual(browser.encoded, [], 'não foi redesenhada');
+  for (const icc of iccSegments(400)) assert.ok(latin1(item.jpeg).includes(latin1(icc)), 'o perfil está no JPEG');
+  assert.ok(!latin1(item.jpeg).includes(mark));
+});
+
 test('a imagem que não dá para limpar nem redesenhar fica de fora, com o aviso', async () => {
   install();
   const { pages, notes } = await open(docxWith({ 'a.jpg': withSegments(jpeg.subarray(0, 60), exif({ gps: 'MARCA' })), 'b.jpg': jpeg }, [['a.jpg', 100, 80], ['b.jpg', 100, 80]]));
@@ -150,21 +160,37 @@ test('a imagem que não dá para limpar nem redesenhar fica de fora, com o aviso
 const UPRIGHT = [160, 240];
 const LYING = [240, 160];
 
+/** O marcador está na primeira imagem do Word. */
+async function assertMarked(docx, mark, label) {
+  const [{ bytes }] = (await readDocx(docx)).images.values();
+  assert.ok(latin1(bytes).includes(mark), `${label}: ${mark} no Word`);
+}
+/** O PDF não tem marcador nem EXIF, e tem só `count` imagens, mesmo contando as que não aparecem. */
+function assertCleanPdf(pdf, count, label) {
+  const text = expandPdf(pdf);
+  assert.doesNotMatch(text, /MARCA|Exif/, label);
+  assert.equal(text.match(/\/Subtype ?\/Image\b/g)?.length, count, `${label}: imagens no PDF`);
+}
+
 test('as 8 orientações, em caixa em pé e deitada: o PDF mostra a foto como a prévia, sem depender do navegador', async () => {
   for (const noneRotates of [true, false]) {
     for (let orientation = 1; orientation <= 8; orientation++) {
       install({ noneRotates });
       // Vista em pé (32 × 48). Gravada: deitada de 5 a 8.
-      const photo = photoSeenAs(VIEW, orientation);
-      const { pages } = await open(docxWith({ 'a.jpg': photo }, [['a.jpg', ...UPRIGHT], ['a.jpg', ...LYING]]));
-      const [first, second] = imagesOf(pages);
+      const photo = photoSeenAs(VIEW, orientation, { gps: 'MARCA-POSICAO' });
+      const docx = docxWith({ 'a.jpg': photo }, [['a.jpg', ...UPRIGHT], ['a.jpg', ...LYING]]);
       const label = `orientação ${orientation}`;
+      await assertMarked(docx, 'MARCA-POSICAO', label);
+      const { pages } = await open(docx);
+      const [first, second] = imagesOf(pages);
       assertClose(first.bitmap.pixels(), VIEW, `${label}, prévia na caixa em pé`);
       const stored = orientation < 5 ? VIEW : orient(VIEW, INVERSE[orientation]);
       assertClose(second.bitmap.pixels(), stored, `${label}, prévia na caixa deitada`);
       assert.equal(first.jpeg === second.jpeg, orientation < 5, `${label}: uma variante por posição`);
 
-      const shown = (await pdfImages(buildPdf(pages))).flat();
+      const pdf = buildPdf(pages);
+      assertCleanPdf(pdf, orientation < 5 ? 1 : 2, label);
+      const shown = (await pdfImages(pdf)).flat();
       assert.equal(shown.length, 2);
       assertClose(shown[0], first.bitmap.pixels(), `${label}, PDF na caixa em pé`);
       assertClose(shown[1], second.bitmap.pixels(), `${label}, PDF na caixa deitada`);
@@ -226,7 +252,10 @@ test('tarja e troca de texto sobre foto orientada apagam no PDF o quarto coberto
       for (const box of [UPRIGHT, LYING]) {
         for (const [extra, mark] of [[{}, '#'], [{ color: 'white', text: 'NOVO' }, '_']]) {
           install({ noneRotates });
-          const { pages: [layout] } = await open(docxWith({ 'a.jpg': photoSeenAs(VIEW, orientation) }, [['a.jpg', ...box]]));
+          const docx = docxWith({ 'a.jpg': photoSeenAs(VIEW, orientation, { gps: 'MARCA-TARJA' }) }, [['a.jpg', ...box]]);
+          const label = `orientação ${orientation}, caixa ${box}, 'none' ${noneRotates ? 'gira' : 'não gira'}`;
+          await assertMarked(docx, 'MARCA-TARJA', label);
+          const { pages: [layout] } = await open(docx);
           const [item] = imagesOf([layout]);
           const seen = corners(item.bitmap.pixels());
           // Cobre na prévia o quarto superior esquerdo da caixa.
@@ -235,8 +264,11 @@ test('tarja e troca de texto sobre foto orientada apagam no PDF o quarto coberto
             x1: (item.x + item.w / 2) / layout.width, y1: (item.y + item.h / 2) / layout.height,
           };
           const redacted = await redactDocumentPage({ layout, rotation: 0, redactions: [cover] });
-          const [[shown]] = await pdfImages(buildPdf([{ ...redacted, redactions: undefined }]));
-          const label = `orientação ${orientation}, caixa ${box}, 'none' ${noneRotates ? 'gira' : 'não gira'}`;
+          const pdf = buildPdf([{ ...redacted, redactions: undefined }]);
+          assertCleanPdf(pdf, 1, label);
+          const shownImages = (await pdfImages(pdf)).flat();
+          assert.equal(shownImages.length, 1, label);
+          const [shown] = shownImages;
           assert.equal(corners(shown), mark + seen.slice(1), label);
           assert.ok(!corners(shown).includes(seen[0]), `${label}: o coberto sumiu`);
         }
