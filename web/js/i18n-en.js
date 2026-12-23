@@ -84,8 +84,8 @@ export default {
   'Sem cookies, sem analytics, sem conta.': 'No cookies, no analytics, no account.',
   'Nenhum script, fonte ou pixel de terceiros. O app não guarda nada entre uma visita e outra.': 'No third-party scripts, fonts or pixels. The app keeps nothing between visits.',
   'Metadados removidos.': 'Metadata removed.',
-  'Localização GPS, modelo do celular e data da foto ficam de fora do PDF; do documento do Word e dos PDFs abertos, autor, empresa e programa também. A exceção é assinar um PDF sem mudar nada nele: aí ele segue exatamente como veio, e o app avisa antes. O PDF também não leva nome nem marca do app. As fotos que já estão dentro de um Word ou de um PDF ainda podem levar esses dados.':
-    'GPS location, phone model and photo date are left out of the PDF; so are the author, company and program of Word documents and opened PDFs. The exception is signing a PDF without changing anything in it: then it stays exactly as it came, and the app tells you first. The PDF carries no name or mark of the app either. Photos already inside a Word document or a PDF may still carry this data.',
+  'Localização GPS, modelo do celular e data da foto ficam de fora do PDF; do documento do Word e dos PDFs abertos, autor, empresa e programa também. A exceção é assinar um PDF sem mudar nada nele: aí ele segue exatamente como veio, e o app avisa antes. O PDF também não leva nome nem marca do app. As fotos que já estão dentro de um PDF ainda podem levar esses dados.':
+    'GPS location, phone model and photo date are left out of the PDF; so are the author, company and program of Word documents and opened PDFs. The exception is signing a PDF without changing anything in it: then it stays exactly as it came, and the app tells you first. The PDF carries no name or mark of the app either. Photos already inside a PDF may still carry this data.',
   'Funciona offline.': 'Works offline.',
   'Depois de aberto uma vez, dá pra usar até em modo avião.': 'Once opened, it works even in airplane mode.',
   'Bloqueado por regra, não por promessa.': 'Blocked by rule, not by promise.',

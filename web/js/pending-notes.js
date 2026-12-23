@@ -17,9 +17,6 @@ const partOfPdf = (files) => files.some((pages) => {
   return [...kept].some(([doc, indices]) => indices.size < doc.pages.length);
 });
 
-// Sai com a #55. Word com imagem.
-const hasPicture = (page) => !!page.layout?.items.some((item) => item.type === 'image');
-
 /**
  * @param {object[]} list as páginas da lista
  * @param {number[][]} groups as posições da lista em cada arquivo gerado
@@ -39,6 +36,6 @@ export function pendingNotes(list, groups, covered = false) {
     hidden: warn ? t('Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.') : '',
     seal: doubt ? '' : covered ? both : redacted ? t('Tarjas conferidas: nada sob elas') : '',
     spoken: doubt ? '' : covered ? `${both}.` : redacted ? t('Tarjas conferidas: não sobrou texto embaixo delas.') : '',
-    metadata: !doubt && !used.some(hasPicture), // a parte do Word sai com a #55; a de PDF, com a correção dela
+    metadata: !doubt, // sai com a correção do PDF de origem
   };
 }
