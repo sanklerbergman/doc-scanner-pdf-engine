@@ -45,10 +45,12 @@ async function pageOf(pdf, index = 0) {
   return { doc, content, resources: doc.resolve(doc.pages[index].attrs.Resources) };
 }
 
-const sourcePdf = (extra = '') => makeRawPdf({
+// objects: objetos a mais, ou no lugar dos da página (o conteúdo é o 4).
+const sourcePdf = (extra = '', objects = {}) => makeRawPdf({
   1: '<< /Type /Catalog /Pages 2 0 R >>',
   2: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>',
   ...textPageObjects('Copiada', { extra: ` /Rotate 90 /CropBox [20 30 600 760]${extra}` }),
+  ...objects,
 }).bytes;
 
 // ---------- Marca-texto e ExtGState ----------
@@ -84,7 +86,8 @@ test('ExtGState no PDF: dicionário com /ca, /CA e /BM /Multiply na foto, no Wor
 
 test('ExtGState na página copiada: nomes novos, sem apagar os que a página já usa', async () => {
   // A página já tem /Ed1 e /Ed2 nos recursos (fonte e ExtGState): as marcas ganham outros nomes.
-  const doc = await openPdf(sourcePdf(' /Resources << /Font << /F1 5 0 R /Ed1 5 0 R >> /ExtGState << /Ed2 << /CA 1 >> /GS0 << /ca 0.9 >> >> >>'));
+  const doc = await openPdf(sourcePdf(' /Resources << /Font << /F1 5 0 R /Ed1 5 0 R >> /ExtGState << /Ed2 << /CA 1 >> /GS0 << /ca 0.9 >> >> >>',
+    { 4: { data: '/Ed2 gs /GS0 gs BT /F1 24 Tf 72 700 Td (Copiada) Tj /Ed1 12 Tf (outra) Tj ET' } }));
   const watermark = watermarkEdit('CÓPIA');
   const copy = copyPages(doc, [0], { edits: new Map([[0, { edits: [HIGHLIGHT, watermark, UNDERLINE], rotation: 0 }]]) });
   const pdf = buildPdf([{ copy: { source: copy, page: copy.pages.get(0) } }]);
@@ -95,7 +98,7 @@ test('ExtGState na página copiada: nomes novos, sem apagar os que a página já
   assert.equal(states.get('Ed2').get('CA'), 1, 'o que a página tinha continua');
   assert.equal(states.get('GS0').get('ca'), 0.9);
   assert.ok(fonts.has('Ed1') && fonts.has('F1'));
-  const used = [...content.matchAll(/\/(Ed\d+) (gs|[\d.]+ Tf)/g)].map(([, name]) => name);
+  const used = [...content.slice(content.indexOf('(outra)')).matchAll(/\/(Ed\d+) (gs|[\d.]+ Tf)/g)].map(([, name]) => name);
   assert.deepEqual(new Set(used), new Set(['Ed3', 'Ed4', 'Ed5']));
   assert.equal(again.resolve(fonts.get('Ed5')).get('BaseFont').value, WATERMARK_FONT);
   assert.equal(states.get('Ed4').get('ca'), WATERMARK_ALPHA);

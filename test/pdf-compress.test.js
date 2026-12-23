@@ -30,7 +30,7 @@ async function sampleDoc() {
     1: '<< /Type /Catalog /Pages 2 0 R >>',
     2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /A 5 0 R /B 6 0 R /C 7 0 R /D 8 0 R /E 10 0 R /F 11 0 R >> >> >>',
-    4: { data: `q 100 0 0 100 0 0 cm /A Do Q ${'BT /F1 12 Tf (texto repetido) Tj ET '.repeat(60)}` },
+    4: { data: `q 100 0 0 100 0 0 cm /A Do /B Do /C Do /D Do /E Do /F Do Q ${'BT /F1 12 Tf (texto repetido) Tj ET '.repeat(60)}` },
     5: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace /DeviceRGB /BitsPerComponent 8', data: rgb, deflate: true },
     6: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode', data: fixture('rgb-40x30.jpg') },
     7: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace [/Indexed /DeviceRGB 1 <000000ffffff>] /BitsPerComponent 8', data: noise(1200), deflate: true },
@@ -61,7 +61,7 @@ test('recodifica imagens JPEG e sem perda (RGB), mantém SMask e deixa de fora p
 
   const content = replace.get(4);
   assert.equal(content.dict.get('Filter').value, 'FlateDecode');
-  assert.match(Buffer.from(inflateSync(content.data)).toString('latin1'), /\/A Do Q/);
+  assert.match(Buffer.from(inflateSync(content.data)).toString('latin1'), /\/A Do \/B Do/);
 });
 
 test('o PDF comprimido continua válido e menor', async () => {

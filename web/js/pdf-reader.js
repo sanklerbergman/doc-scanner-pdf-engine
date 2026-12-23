@@ -5,12 +5,14 @@
 //
 // Segurança: nada do PDF é executado. Da página só são copiados o conteúdo e os recursos dele; ficam de fora
 // anotações (links, comentários, campos de formulário), ações (/AA, /OpenAction, JavaScript), metadados
-// (/Info, XMP) e a árvore de estrutura. O conteúdo de camadas ocultas sai das páginas (pdf-layers.js).
+// (/Info, XMP) e a árvore de estrutura. Dos recursos, só vai o que as páginas copiadas mostram (pdf-usage.js).
+// O conteúdo de camadas ocultas sai das páginas (pdf-layers.js).
 // Limites de objetos, páginas e tamanho descompactado evitam que um arquivo malicioso trave o navegador.
 // PDF com senha: com a senha certa (ou sem senha, quando ele só tem restrições), todos os objetos são decifrados
 // ao abrir (pdf-crypt.js) e a chave é descartada; daí em diante ele é lido como qualquer outro.
 import { inflate, InflateError } from './inflate.js';
 import { prepareLayers } from './pdf-layers.js';
+import { prepareUsage, pageMarks, usedEntries, isStray } from './pdf-usage.js';
 import { ocrLayer, OCR_FONT } from './ocr-layer.js';
 import { editsContent, resourceCollector, ObjectRef } from './edits.js';
 import { STANDARD_FONTS } from './pdf.js';
@@ -282,6 +284,7 @@ export async function openPdf(bytes, { password = null, ...limits } = {}) {
   try {
     await doc.load(password);
     await prepareLayers(doc);
+    await prepareUsage(doc);
   } catch (err) {
     if (err instanceof InflateError) throw new PdfError(err.reason === 'too-big' ? err.message : t('O PDF está corrompido.'));
     throw err;
@@ -814,7 +817,7 @@ class PdfDocument {
 // matrix leva a caixa da aparência (BBox, transformada pela Matrix dela) até o retângulo da anotação (Rect).
 // fill: campos com valor (opção fill do copyPages), pelo número do widget: a aparência nova (stream) ou o estado
 // escolhido (state), no lugar do /AP /N e do /AS guardados no arquivo.
-function flattenAnnotations(doc, page, fill) {
+export function flattenAnnotations(doc, page, fill) {
   const annots = doc.resolve(page.node.get('Annots'));
   if (!Array.isArray(annots)) return [];
   const out = [];
@@ -857,7 +860,7 @@ function flattenAnnotations(doc, page, fill) {
 
 // Chaves que não vão para o PDF novo, em qualquer objeto copiado: metadados, ações e estrutura.
 // /OC (a camada de uma imagem ou formulário) também sai: sem a tabela de camadas, ela não tem mais efeito.
-export const DROPPED_KEYS = new Set(['Metadata', 'PieceInfo', 'AA', 'OpenAction', 'JS', 'JavaScript', 'StructParent', 'StructParents', 'Parent', 'Annots', 'Thumb', 'OCProperties', 'OC']);
+export const DROPPED_KEYS = new Set(['Metadata', 'PieceInfo', 'AA', 'OpenAction', 'JS', 'JavaScript', 'StructParent', 'StructParents', 'Parent', 'Annots', 'Thumb', 'OCProperties', 'OC', 'AF']);
 
 // Dicionários de recursos por nome (/Font << /F1 ... >>, /XObject << /Im0 ... >>): as chaves são nomes livres
 // escolhidos pelo programa que gerou o PDF, então nenhuma delas é descartada (uma imagem pode se chamar /JS).
@@ -900,6 +903,19 @@ class NewRef {
   constructor(index) { this.index = index; }
 }
 
+// A lista de recursos de uma página, para a cópia. A que é um objeto à parte vai como está; a escrita junto da página
+// (ou no nó de cima da árvore, que vale para todas) vira uma só dela, com os nomes que ela usa (marks). own: a página
+// ganha uma lista própria de qualquer jeito (anotações, edições ou OCR). Se não for um dicionário (aponta para um
+// stream ou para nada), vira uma vazia.
+function pageResources(doc, index, own, marks) {
+  const value = doc.pages[index].attrs.Resources;
+  const dict = doc.resolve(value);
+  if (!(dict instanceof PdfDict)) return new PdfDict();
+  if (!marks || (value instanceof PdfRef && !own)) return value;
+  return new PdfDict(usedEntries(doc, marks, dict, 'resources').map(([key, item]) => (
+    [key, NAME_MAPS.has(key) && (own || !(item instanceof PdfRef)) ? new PdfDict(usedEntries(doc, marks, doc.resolve(item), 'names')) : item])));
+}
+
 /**
  * Copia páginas de um PDF aberto, com tudo o que elas usam (conteúdo, fontes, imagens), renumerando os objetos.
  * Objetos compartilhados entre as páginas (uma fonte usada em todas, por exemplo) são copiados uma vez só.
@@ -907,7 +923,7 @@ class NewRef {
  * @param {number[]} indices posições das páginas (a partir de 0)
  * @param {{replace?: Map<number, PdfStream>, ocr?: Map<number, {words: object[], rotation: number}>,
  *   edits?: Map<number, {edits: object[], rotation: number}>,
- *   fill?: Map<number, {stream: PdfStream} | {state: string}>}} [options]
+ *   fill?: Map<number, {stream: PdfStream} | {state: string}>, whole?: boolean}} [options]
  *   replace: objetos trocados na cópia (ex.: imagens recomprimidas pelo pdf-compress.js), pelo número no PDF de
  *   origem; ocr: palavras reconhecidas (ocr.js) nas páginas escaneadas, pela posição da página, medidas na página
  *   como ela aparece com o /Rotate dela mais o giro rotation (o do app, que vai junto no /Rotate do PDF novo): viram
@@ -916,7 +932,10 @@ class NewRef {
  *   página, por cima do original e das anotações, com recursos de nomes que a página ainda não usa; fill: os campos
  *   do formulário com valor (pdf-form.js), pelo número do widget no PDF de origem: a aparência nova (stream, um Form
  *   XObject) ou o estado escolhido da caixa ou do rádio (state), no lugar dos guardados no arquivo. A aparência antiga
- *   do campo nem é copiada
+ *   do campo nem é copiada; whole: leva as listas de recursos inteiras, sem ver o que cada página usa. Só para uma
+ *   prévia na tela (pdf-open.js), nunca para um PDF que sai do app
+ * Dos recursos, só vai o que o conteúdo das páginas copiadas chama (pdf-usage.js). Página que não dá para ler
+ * (doc.unreadable) é recusada aqui: o app a transforma em imagem.
  * Anotações (links, comentários, campos de formulário) não são copiadas como anotações: o que elas mostram
  * (o valor preenchido num campo, um carimbo, o selo de uma assinatura) é desenhado na própria página.
  * Assim o PDF novo fica igual ao que se via, mas sem nada clicável nem editável.
@@ -924,7 +943,15 @@ class NewRef {
  *   objects: cada objeto como uma lista de partes; {ref: i} aponta para objects[i].
  *   pages: por página, {mediaBox, cropBox, rotate, resources, contents, group}, também em partes.
  */
-export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {}) {
+export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts, whole = false } = {}) {
+  const drawings = new Map(indices.map((index) => [index, flattenAnnotations(doc, doc.pages[index], fill)]));
+  const changed = (index) => Boolean(drawings.get(index).length || ocr?.get(index)?.words?.length || edits?.get(index)?.edits?.length);
+  // As listas de recursos escritas junto da página são só dela: levam só os nomes que ela chama. Uma lista que é um
+  // objeto à parte pode valer para várias páginas, e fica com a soma do que elas chamam.
+  const lists = new Map(indices.map((index) => (
+    [index, pageResources(doc, index, changed(index), whole ? null : pageMarks(doc, [index], { appearances: drawings }))])));
+  const marks = whole ? null : pageMarks(doc, indices, { resources: lists, appearances: drawings });
+  if (!marks && !whole) throw new PdfError(t('Não deu para separar o que cada página deste PDF usa.'));
   const objects = [];
   const local = new Map(); // num no PDF de origem → posição em objects
   const queue = [];
@@ -932,7 +959,10 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {
   // Objeto novo, que não existe no PDF de origem.
   function add(value) {
     const index = objects.push(null) - 1;
+    const before = own;
+    own = marks !== null && !marks.roles.has(value);
     objects[index] = write(value, [], true);
+    own = before;
     return { ref: index };
   }
 
@@ -996,29 +1026,36 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {
     return { ref: local.get(ref.num) };
   };
 
-  // Num PDF com camadas, saem dos recursos as camadas (/Properties) e as imagens e formulários que nenhum
-  // conteúdo visível desenha (/XObject), como uma imagem que só aparecia numa camada oculta (pdf-layers.js).
-  // As aparências das anotações, acrescentadas aqui como /Annot0, /Annot1…, são streams novos e ficam.
-  const layerEntry = (map, item) => {
-    if (!doc.layers) return false;
-    if (map === 'Properties') {
-      const value = doc.resolve(item);
-      return value instanceof PdfDict && ['OCG', 'OCMD'].includes(doc.resolve(value.get('Type'))?.value);
-    }
-    return map === 'XObject' && item instanceof PdfRef && !doc.layers.drawn.has(doc.resolve(item));
+  // As entradas de um dicionário que vão para a cópia. O que o próprio app cria (as edições) vai inteiro.
+  let own = false;
+  const entriesOf = (dict, names, role) => {
+    if (own) return [...dict];
+    return marks ? usedEntries(doc, marks, dict, role) : keptEntries(dict, names);
   };
+
+  function writeEntries(entries, out) {
+    out.push('<<');
+    for (const [key, item] of entries) {
+      out.push(formatName(key), ' ');
+      write(item, out, false, NAME_MAPS.has(key) ? key : null);
+      out.push(' ');
+    }
+    out.push('>>');
+  }
 
   // Valor → partes. Referência a objeto que não existe vira null. Stream só existe como objeto próprio:
   // um stream novo dentro de outro valor (top = false) vira um objeto à parte, e no lugar fica a referência.
-  // names: nome do dicionário de recursos (/Font, /XObject…) quando o valor é um deles.
-  function write(value, out, top = false, names = null) {
+  // names: nome do dicionário de recursos (/Font, /XObject…) quando o valor é um deles. role: o papel do objeto
+  // (pdf-usage.js), quando o valor escrito é uma versão nova dele.
+  function write(value, out, top = false, names = null, role = undefined) {
     if (value instanceof NewRef) out.push({ ref: value.index });
     else if (value instanceof PdfRef) {
       // Objeto cujo valor é só outra referência ("9 0 obj 10 0 R endobj") não é válido no PDF gerado:
       // a cópia aponta direto para o objeto final da cadeia.
       let target = value;
       while (doc.object(target.num) instanceof PdfRef && doc.resolve(target) !== null) target = doc.object(target.num);
-      if (doc.resolve(value) === null) out.push('null');
+      const final = doc.resolve(value);
+      if (final === null || (marks && isStray(marks, final))) out.push('null');
       else out.push(refTo(target));
     } else if (value instanceof PdfName) out.push(formatName(value.value));
     else if (value instanceof PdfString) out.push(formatString(value.bytes));
@@ -1030,20 +1067,13 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {
       value.forEach((item, i) => { if (i) out.push(' '); write(item, out); });
       out.push(']');
     } else if (value instanceof PdfDict) {
-      out.push('<<');
-      for (const [key, item] of keptEntries(value, names)) {
-        if (layerEntry(names, item)) continue;
-        out.push(formatName(key), ' ');
-        write(item, out, false, NAME_MAPS.has(key) ? key : null);
-        out.push(' ');
-      }
-      out.push('>>');
+      writeEntries(entriesOf(value, names, role), out);
     } else if (value instanceof PdfStream) {
       if (!top) {
         out.push(add(value));
         return out;
       }
-      const dict = new PdfDict(value.dict);
+      const dict = new PdfDict(entriesOf(value.dict, null, role ?? marks?.roles.get(value)));
       let { data } = value;
       // /Filter que não é nome nem lista de nomes (ex.: "/Filter true"): nenhum leitor decodifica esse stream, e
       // copiado assim ele deixaria o PDF gerado inválido. Vai vazio e sem filtro (achado do fuzzing).
@@ -1055,7 +1085,7 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {
       }
       dict.set('Length', data.length);
       dict.delete('DL');
-      write(dict, out);
+      writeEntries(dict, out);
       out.push('\nstream\n', data, '\nendstream');
     }
     return out;
@@ -1066,24 +1096,26 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts } = {
   for (const index of indices) {
     const page = doc.pages[index];
     const group = page.node.get('Group');
-    const appearances = flattenAnnotations(doc, page, fill);
+    const appearances = drawings.get(index);
     const { words, rotation = 0 } = ocr?.get(index) ?? {};
     const { edits: drawn, rotation: turn = 0 } = edits?.get(index) ?? {};
     const userUnit = validUserUnit(doc.resolve(page.node.get('UserUnit')));
-    // /Resources que não é dicionário (aponta para um stream ou para um objeto que não existe) vira um vazio.
-    let resources = doc.resolve(page.attrs.Resources) instanceof PdfDict ? page.attrs.Resources : new PdfDict();
-    const own = doc.layers?.contents.get(index); // conteúdo refeito sem as camadas ocultas
+    let resources = lists.get(index);
+    const visible = doc.layers?.contents.get(index); // conteúdo refeito sem as camadas ocultas
     // /Contents é um stream, uma lista deles ou uma referência a uma lista. Só streams vão para a cópia: qualquer
     // outra coisa na lista (um dicionário, uma referência quebrada) deixaria o PDF gerado inválido.
     const original = doc.resolve(page.node.get('Contents'));
-    const parts = own ? [own] : (Array.isArray(original) ? original : [page.node.get('Contents')])
+    const parts = visible ? [visible] : (Array.isArray(original) ? original : [page.node.get('Contents')])
       .filter((item) => doc.resolve(item) instanceof PdfStream);
     let contents = null;
 
-    if (appearances.length || words?.length || drawn?.length) {
+    if (changed(index)) {
       // Recursos: cópia só desta página (outras páginas podem usar os mesmos), com as aparências como XObjects
       // /Annot0, /Annot1…, os recursos das edições e a fonte da camada do OCR.
-      const copy = new PdfDict(doc.resolve(resources));
+      const copy = new PdfDict(entriesOf(doc.resolve(resources), null).map(([key, value]) => {
+        const map = NAME_MAPS.has(key) ? doc.resolve(value) : null;
+        return [key, map instanceof PdfDict ? new PdfDict(entriesOf(map, key)) : value];
+      }));
       const entries = (key) => (doc.resolve(copy.get(key)) instanceof PdfDict ? doc.resolve(copy.get(key)) : []);
       let ops = 'Q';
       if (appearances.length) {
@@ -1155,7 +1187,7 @@ ${ocrLayer(words, { box: page.crop ?? page.media, rotate: (page.rotate + rotatio
     const num = queue.shift();
     // O conteúdo sem camadas ocultas vence a versão comprimida (que seria do conteúdo original).
     const original = doc.object(num);
-    objects[local.get(num)] = write(doc.layers?.streams.get(original) ?? replace?.get(num) ?? original, [], true);
+    objects[local.get(num)] = write(doc.layers?.streams.get(original) ?? replace?.get(num) ?? original, [], true, null, marks?.roles.get(original));
   }
   return { objects, pages };
 }

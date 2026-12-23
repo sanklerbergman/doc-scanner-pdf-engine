@@ -133,10 +133,9 @@ function concat(parts, separator) {
 /**
  * Tira de um conteúdo (página, formulário, padrão ou aparência) o que está em camadas ocultas.
  * Marcas de camada (/OC /nome BDC) viram /OC BMC, para nenhuma referência à camada ir para o PDF novo.
- * @param {Set<PdfStream>} drawn recebe as imagens e formulários que o conteúdo visível desenha
  * @returns {{data: Uint8Array, removed: boolean} | null} null quando nada muda; removed: algo oculto saiu
  */
-function rewrite(doc, data, resources, visible, drawn) {
+function rewrite(doc, data, resources, visible) {
   const lookup = (category, name) => {
     const map = doc.resolve(doc.resolve(resources)?.get?.(category));
     return map instanceof PdfDict && name instanceof PdfName ? map.get(name.value) : undefined;
@@ -211,7 +210,6 @@ function rewrite(doc, data, resources, visible, drawn) {
       if (hidden || ownLayer) {
         drop();
       } else {
-        if (xobject instanceof PdfStream) drawn.add(xobject);
         keep();
       }
     } else if (!hidden) {
@@ -259,15 +257,14 @@ async function newStream(dict, data) {
  * - contents: conteúdo novo de cada página que mudou (os streams dela viram um só);
  * - streams: formulários, padrões e aparências que mudaram (o original → o novo);
  * - isHidden: se uma camada (/OC de uma anotação) está oculta;
- * - drawn: imagens e formulários que o conteúdo visível desenha. Os outros saem dos recursos, para uma imagem
- *   desenhada só numa camada oculta não ir junto no arquivo;
  * - removed: se alguma coisa foi tirada (para avisar a pessoa).
+ * A imagem desenhada só numa camada oculta não vai junto: nenhum conteúdo visível a chama (pdf-usage.js).
  */
 export async function prepareLayers(doc) {
   const visible = visibility(doc);
   if (!visible) return;
   const layers = {
-    contents: new Map(), streams: new Map(), drawn: new Set(), isHidden: (oc) => oc != null && !visible(oc), removed: false,
+    contents: new Map(), streams: new Map(), isHidden: (oc) => oc != null && !visible(oc), removed: false,
   };
   const done = new Map(); // stream → {resources, data}: o mesmo stream pode ser alcançado por vários caminhos
   const queue = [];
@@ -319,7 +316,7 @@ export async function prepareLayers(doc) {
       const seen = done.get(stream);
       if (seen && (seen.resources === resources || stream.dict.has('Resources'))) continue;
       if (++count > MAX_STREAMS) throw refused(t('conteúdos demais'));
-      const result = rewrite(doc, await decode(stream), resources, visible, layers.drawn);
+      const result = rewrite(doc, await decode(stream), resources, visible);
       if (seen) {
         // Formulário sem recursos próprios, usado em lugares com recursos diferentes: o resultado tem que bater.
         const same = (a, b) => a === b || (a && b && a.length === b.length && a.every((byte, i) => byte === b[i]));
@@ -343,7 +340,7 @@ export async function prepareLayers(doc) {
       const stream = doc.resolve(ref);
       if (stream instanceof PdfStream) parts.push(await decode(stream));
     }
-    const result = rewrite(doc, concat(parts, NEWLINE), resources, visible, layers.drawn);
+    const result = rewrite(doc, concat(parts, NEWLINE), resources, visible);
     if (result) {
       layers.contents.set(index, await newStream(new PdfDict(), result.data));
       layers.removed ||= result.removed;

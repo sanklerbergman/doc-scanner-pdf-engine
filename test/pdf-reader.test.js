@@ -192,8 +192,9 @@ test('stream de conteúdo com /Filter que não é nome nem lista vai vazio e sem
   const doc = await openPdf(makeRawPdf({
     1: '<< /Type /Catalog /Pages 2 0 R >>',
     2: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>',
-    3: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im1 6 0 R >> >> >>',
+    3: '<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] /Resources << /XObject << /Im1 6 0 R >> >> >>',
     4: '<< /Filter true /Length 9 >>\nstream\nq Q 1 0 0\nendstream',
+    5: { data: '/Im1 Do' },
     6: { dict: '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter [/FlateDecode 7]', data: 'x' },
   }).bytes);
   const copy = copyPages(doc, [0]);
@@ -371,7 +372,7 @@ test('recursos com nomes como /B ou /JS não somem na cópia', async () => {
     1: '<< /Type /Catalog /Pages 2 0 R >>',
     2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     3: '<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /B 5 0 R /JS 5 0 R /Parent 5 0 R >> >> >>',
-    4: { data: 'BT /B 12 Tf (x) Tj /JS 12 Tf (y) Tj ET' },
+    4: { data: 'BT /B 12 Tf (x) Tj /JS 12 Tf (y) Tj /Parent 12 Tf (z) Tj ET' },
     5: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
   }).bytes);
   const { doc: copy } = await merge([[doc, 0]]);

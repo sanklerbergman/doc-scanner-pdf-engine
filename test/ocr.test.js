@@ -285,7 +285,7 @@ const scannedPdf = () => openPdf(makeRawPdf({
   1: '<< /Type /Catalog /Pages 2 0 R >>',
   2: '<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>',
   3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [50 60 550 760] /Rotate 90 /Resources 6 0 R /Contents 4 0 R >>',
-  4: { data: 'q 500 0 0 700 50 60 cm /Im0 Do Q', deflate: true },
+  4: { data: 'q 500 0 0 700 50 60 cm /Im0 Do Q BT /OCR 8 Tf 60 70 Td (rodape) Tj ET', deflate: true },
   5: { dict: '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8', data: 'x' },
   6: '<< /XObject << /Im0 5 0 R >> /Font << /OCR 8 0 R >> >>',
   7: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources 6 0 R /Contents 4 0 R >>',

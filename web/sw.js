@@ -1,7 +1,7 @@
 // Service worker: guarda só os arquivos do próprio app para funcionar offline.
 // Rede primeiro (pega atualizações), cache como reserva. Imagens do usuário nunca passam por aqui.
 // A política de segurança dele vem do cabeçalho (web/_headers): só consegue buscar arquivos do próprio site.
-const CACHE = 'scanner-doc-v67';
+const CACHE = 'scanner-doc-v68';
 const APP_FILES = [
   './',
   './en/',
@@ -33,6 +33,7 @@ const APP_FILES = [
   './js/reorder.js',
   './js/pdf-reader.js',
   './js/pdf-layers.js',
+  './js/pdf-usage.js',
   './js/pdf-open.js',
   './js/pdf-render.js',
   './js/pdf-compress.js',

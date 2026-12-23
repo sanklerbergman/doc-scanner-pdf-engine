@@ -8,11 +8,22 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after } from 'node:test';
+import { openPdf, unusedObjects } from '../../web/js/pdf-usage.js';
 import { buildPdf as build } from '../../web/js/pdf.js';
 
 const QPDF = process.env.QPDF || 'qpdf';
 
 let available;
+
+// Todo PDF montado pelos testes passa também pela conferência final do app (#58): nada nele fica sem uso.
+const built = [];
+after(async () => {
+  for (const { bytes, stack } of built) {
+    const left = unusedObjects(await openPdf(bytes));
+    if (left.length) throw new Error(`O PDF gerado tem o que nenhuma página usa: ${left.join(', ')}\n${stack}`);
+  }
+});
 
 function hasQpdf() {
   if (available !== undefined) return available;
@@ -76,9 +87,10 @@ export function qpdfShow(args, bytes) {
   }
 }
 
-/** O buildPdf do app (com as mesmas opções), com o PDF conferido pelo qpdf. */
+/** O buildPdf do app (com as mesmas opções), com o PDF conferido pelo qpdf e, no fim, pela conferência do app. */
 export function buildPdf(pages, options) {
   const out = build(pages, options);
   qpdfCheck(out);
+  built.push({ bytes: out, stack: new Error().stack.split('\n').slice(2, 4).join('\n') });
   return out;
 }

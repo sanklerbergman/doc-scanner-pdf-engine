@@ -30,10 +30,12 @@ const photoPage = (extra = {}) => ({ jpeg: fixture('rgb-40x30.jpg'), ...layoutPa
 const wordPage = (extra = {}) => ({
   width: 595.28, height: 841.89, items: [{ type: 'text', x: 72, y: 100, text: 'Contrato', font: 'Helvetica', size: 12 }], ...extra,
 });
-const rotatedPdf = (extra = '') => makeRawPdf({
+// objects: objetos a mais, ou no lugar dos da página (o conteúdo é o 4).
+const rotatedPdf = (extra = '', objects = {}) => makeRawPdf({
   1: '<< /Type /Catalog /Pages 2 0 R >>',
   2: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>',
   ...textPageObjects('Copiada', { extra: ` /Rotate 90 /CropBox [20 30 600 760]${extra}` }),
+  ...objects,
 }).bytes;
 
 // Imagem RGBA de teste: um degradê colorido, com a metade de baixo meio transparente e um canto transparente de vez.
@@ -167,7 +169,10 @@ test('a mesma imagem várias vezes (duplicada, girada, em outra página): um obj
 });
 
 test('nomes sem colisão na página copiada: a imagem, a máscara e a rubrica com nomes que ela ainda não usa', async () => {
-  const doc = await openPdf(rotatedPdf(' /Resources << /Font << /F1 5 0 R >> /XObject << /Ed1 5 0 R >> /ExtGState << /Ed2 << /CA 1 >> >> >>'));
+  const doc = await openPdf(rotatedPdf(' /Resources << /Font << /F1 5 0 R >> /XObject << /Ed1 9 0 R >> /ExtGState << /Ed2 << /CA 1 >> >> >>', {
+    4: { data: '/Ed2 gs BT /F1 24 Tf 72 700 Td (Copiada) Tj ET q 9 0 0 9 0 0 cm /Ed1 Do Q' },
+    9: { dict: '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8', data: 'x' },
+  }));
   const rubric = rubricFromStrokes([[[0.1, 0.5], [0.5, 0.2], [0.9, 0.6]]], { color: '#1d4ed8', width: 3 }, { width: 300, height: 120 }, 900);
   const edits = [image('alfa'), rubricEdit(rubric, 'bottom-right', 80, { width: 730, height: 580 })];
   const copy = copyPages(doc, [0], { edits: new Map([[0, { edits, rotation: 0 }]]) });
@@ -177,6 +182,7 @@ test('nomes sem colisão na página copiada: a imagem, a máscara e a rubrica co
   const names = ['Font', 'ExtGState', 'XObject'].flatMap((key) => [...(again.resolve(res.get(key))?.keys() ?? [])]);
   assert.equal(new Set(names).size, names.length, names.join(' '));
   const { list } = await drawnObjects(pdf);
+  assert.deepEqual(list.splice(0, 1).map(({ name }) => name), ['Ed1'], 'o que a página desenha');
   assert.deepEqual(list.map(({ name }) => name), ['Ed3', 'Ed4'], 'os nomes que a página já usava ficaram com ela');
   assert.equal(list[0].stream.dict.get('Subtype').value, 'Image');
   assert.equal(list[1].stream.dict.get('Subtype').value, 'Form');

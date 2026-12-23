@@ -7,7 +7,8 @@
 // copyPages (pdf-reader.js). Objetos que nenhuma página usa já ficam de fora na própria cópia.
 //
 // O codificador de JPEG vem de fora (no app, um canvas; nos testes, um falso): este módulo roda no Node.
-import { PdfDict, PdfName, PdfRef, PdfStream, NAME_MAPS, keptEntries, unpredict } from './pdf-reader.js';
+import { PdfDict, PdfName, PdfRef, PdfStream, unpredict } from './pdf-reader.js';
+import { usedStreams } from './pdf-usage.js';
 import { readJpegInfo } from './pdf.js';
 import { inflate } from './inflate.js';
 
@@ -15,34 +16,6 @@ const MAX_PIXELS = 40 * 1000 * 1000; // imagem maior que isso fica como está (m
 const MIN_GAIN = 0.9; // a versão nova precisa ter no máximo 90% do tamanho da original
 
 const name = (value) => (value instanceof PdfName ? value.value : null);
-
-// Streams que as páginas usam (conteúdo, recursos, fontes, imagens, formulários), pelo número do objeto.
-function reachableStreams(doc, indices) {
-  const seen = new Set();
-  const streams = new Set();
-  const stack = []; // [valor, é um dicionário de nomes de recursos]
-  for (const index of indices) {
-    const page = doc.pages[index];
-    stack.push([page.attrs.Resources], [page.node.get('Contents')], [page.node.get('Group')]);
-  }
-  while (stack.length) {
-    const [value, names] = stack.pop();
-    if (value instanceof PdfRef) {
-      if (seen.has(value.num)) continue;
-      seen.add(value.num);
-      const target = doc.object(value.num);
-      if (target instanceof PdfStream) streams.add(value.num);
-      stack.push([target, names]);
-    } else if (Array.isArray(value)) {
-      for (const item of value) stack.push([item]);
-    } else if (value instanceof PdfDict) {
-      for (const [key, item] of keptEntries(value, names)) stack.push([item, NAME_MAPS.has(key)]);
-    } else if (value instanceof PdfStream) {
-      stack.push([value.dict]);
-    }
-  }
-  return [...streams];
-}
 
 // RGB ou cinza (contando os perfis de cor equivalentes); o resto não é recodificado.
 function channelsOf(doc, value) {
@@ -97,7 +70,7 @@ async function deflate(data) {
  */
 export async function compressObjects(doc, indices, { encode, onProgress }) {
   const replace = new Map();
-  const nums = reachableStreams(doc, indices);
+  const nums = usedStreams(doc, indices);
   const masks = maskNums(doc, nums);
   for (const [done, num] of nums.entries()) {
     onProgress?.(done, nums.length);
@@ -163,7 +136,7 @@ function recodable(doc, stream, filters, params) {
  */
 export function compressibleBytes(doc, indices = doc.pages.map((_, i) => i)) {
   let total = 0;
-  const nums = reachableStreams(doc, indices);
+  const nums = usedStreams(doc, indices);
   const masks = maskNums(doc, nums);
   for (const num of nums) {
     if (masks.has(num)) continue;

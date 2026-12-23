@@ -111,9 +111,6 @@ export function setupViewer({
   const redactBoxes = $('#redact-boxes');
   const redactPreview = $('#redact-preview');
   const redactActions = $('#viewer-redact-actions');
-  // Aviso fixo do Tarjar em página de PDF (#54), à vista também no Substituir e no Trocar texto. Sai com a #58. A página
-  // da versão anterior não tem o elemento.
-  const redactNote = $('#redact-note') ?? {};
   const redactAdd = $('#redact-add');
   const redactUndo = $('#redact-undo');
   const redactApply = $('#redact-apply');
@@ -206,7 +203,6 @@ export function setupViewer({
     cropActions.hidden = true;
     redact.hidden = true;
     redactActions.hidden = true;
-    redactNote.hidden = true;
     toggleAdjust(false);
     closeTextPanel(false);
     zoom.detach(redact);
@@ -532,9 +528,6 @@ export function setupViewer({
     if (mine !== token) return;
     redact.hidden = false;
     redactActions.hidden = false;
-    redactNote.hidden = page.kind !== 'pdf';
-    if (redactNote.hidden) redactActions.removeAttribute('aria-describedby');
-    else redactActions.setAttribute('aria-describedby', 'redact-note');
     hint.textContent = redactHint(page);
     zoom.attach({
       surface: redact, base: redactBase, resized: () => {}, cancel: cancelDrawing,
@@ -1443,7 +1436,6 @@ export function setupViewer({
     redactImage.removeAttribute('src');
     redact.hidden = true;
     redactActions.hidden = true;
-    redactNote.hidden = true;
     toggleAdjust(false);
     closeTextPanel(false);
     zoom.detach(redact);

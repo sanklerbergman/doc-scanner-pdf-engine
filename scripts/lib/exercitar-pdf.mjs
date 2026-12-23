@@ -14,8 +14,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parentPort } from 'node:worker_threads';
 import { openPdf, copyPages, PdfError } from '../../web/js/pdf-reader.js';
+import { unusedObjects } from '../../web/js/pdf-usage.js';
 import { compressObjects, compressibleBytes } from '../../web/js/pdf-compress.js';
-import { buildPdf } from '../../web/js/pdf.js';
+import { buildPdf, layoutPage } from '../../web/js/pdf.js';
 import { appendBlocker, buildAppendToSign } from '../../web/js/pdf-append.js';
 import { rotateEdits } from '../../web/js/edits.js';
 import { readForm, formatTyped } from '../../web/js/pdf-form.js';
@@ -79,8 +80,11 @@ function sampleValue(field) {
 // Copia as páginas (girando uma sim, outra não, como o app permite), monta o PDF e reabre com o leitor. fill: os campos
 // do formulário (pdf-form.js), como o app passa sempre: os preenchidos e os que outro programa não desenhou (#16).
 async function rebuild(doc, indices, replace, ocr, edits, fill = doc.form?.fill()) {
-  const copy = copyPages(doc, indices, { replace, ocr, edits, fill });
-  const out = buildPdf(indices.map((index, i) => ({ copy: { source: copy, page: copy.pages.get(index) }, rotation: (i % 2) * 90 })));
+  // A página que não dá para saber o que usa sai como imagem, como no app.
+  const copy = copyPages(doc, indices.filter((index) => !doc.unreadable.has(index)), { replace, ocr, edits, fill });
+  const out = buildPdf(indices.map((index, i) => (doc.unreadable.has(index)
+    ? { jpeg: SMALL_JPEG, ...layoutPage(16, 24, 'letter', 0) }
+    : { copy: { source: copy, page: copy.pages.get(index) }, rotation: (i % 2) * 90 })));
   let again;
   try {
     again = await openPdf(out);
@@ -88,6 +92,8 @@ async function rebuild(doc, indices, replace, ocr, edits, fill = doc.form?.fill(
     throw new OutputError(`o PDF gerado não reabre: ${err.message}`);
   }
   if (again.pages.length !== indices.length) throw new OutputError(`o PDF gerado tem ${again.pages.length} páginas, e não ${indices.length}`);
+  const left = unusedObjects(again);
+  if (left.length) throw new OutputError(`o PDF gerado tem o que nenhuma página usa: ${left.slice(0, 5).join(', ')}`);
   return out;
 }
 

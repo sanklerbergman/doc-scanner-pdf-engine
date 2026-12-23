@@ -280,10 +280,12 @@ test('Word: edições depois do texto e antes das tarjas, girando com o /Rotate 
   assert.ok(content.includes(`q 0 1 1 0 ${Math.round(x * 1e4) / 1e4} ${Math.round(y * 1e4) / 1e4} cm`), content);
 });
 
-const rotatedPdf = (extra = '') => makeRawPdf({
+// objects: objetos a mais, ou no lugar dos da página (o conteúdo é o 4).
+const rotatedPdf = (extra = '', objects = {}) => makeRawPdf({
   1: '<< /Type /Catalog /Pages 2 0 R >>',
   2: '<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>',
   ...textPageObjects('Copiada', { extra: ` /Rotate 90 /CropBox [20 30 600 760]${extra}` }),
+  ...objects,
 }).bytes;
 
 test('página copiada: edições depois do conteúdo original (entre q e Q), com o /Rotate dela, o giro do app e a CropBox', async () => {
@@ -339,7 +341,8 @@ test('coletor de recursos: nomes novos, que a página ainda não usa; o mesmo pe
 });
 
 test('recursos das edições na foto, no Word e na página copiada: sem nome repetido e com a imagem e a rubrica gravadas uma vez', async () => {
-  const doc = await openPdf(rotatedPdf(' /Resources << /Font << /F1 5 0 R /Ed1 5 0 R >> /ExtGState << /Ed2 << /CA 1 >> >> >>'));
+  const doc = await openPdf(rotatedPdf(' /Resources << /Font << /F1 5 0 R /Ed1 5 0 R >> /ExtGState << /Ed2 << /CA 1 >> >> >>',
+    { 4: { data: '/Ed2 gs BT /F1 24 Tf 72 700 Td (Copiada) Tj /Ed1 12 Tf (outra) Tj ET' } }));
   const copy = copyPages(doc, [0], { edits: new Map([[0, { edits: [RES, RECT], rotation: 0 }]]) });
   const pdf = buildPdf([
     photoPage({ edits: [RES], ocr: [{ text: 'OCR', x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.14, baseline: 0.13, size: 0.04, last: true }] }),

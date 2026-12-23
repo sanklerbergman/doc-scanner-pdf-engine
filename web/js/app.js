@@ -1078,7 +1078,7 @@ const viewer = setupViewer({
   },
   renderPlain: (page) => (isPhoto(page) ? photoForRedaction(page) : renderProcessed(page, { redact: false })),
   redactHint: (page) => (page.kind === 'pdf'
-    ? t('Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
+    ? t('Arraste sobre o que esconder. O que fica sob a tarja é apagado, não só coberto. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
     : t('Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.')),
   async saveRedactions(page, list) {
     // Tarja marcada "Repetir em todas as páginas" (#37): cópia no mesmo lugar em cada outra página, sem repetir uma que
@@ -1664,9 +1664,10 @@ async function generate({ signer, stamp = null, append = null } = {}) {
           stopIfCancelled();
         }
         // Com tarja, a página vira imagem (com os pixels sob a tarja pintados); sem, é copiada mais abaixo, junto
-        // com as outras páginas do mesmo PDF (com a camada do OCR, se ela foi lida).
-        if (single && page.redactions?.length) await free();
-        pages.push(page.redactions?.length ? await rasterizePdfPage(page, quality) : null);
+        // com as outras páginas do mesmo PDF (com a camada do OCR, se ela foi lida). A que não dá para saber o que usa
+        // também vira imagem (pdf-usage.js).
+        if (single && pdfAsImage(page)) await free();
+        pages.push(pdfAsImage(page) ? await rasterizePdfPage(page, quality) : null);
         continue;
       }
       if (isDocument(page)) {
@@ -1870,6 +1871,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         announce(groups.length === 1 ? t('Protegendo o PDF com a senha…') : t('Protegendo o PDF {n} de {total} com a senha…', { n: g + 1, total: groups.length }));
         bytes = (await crypt.protectPdf(bytes, password)).bytes;
       }
+      await checkContents(bytes, password);
       const name = groups.length === 1 ? `${base}.pdf` : groupFileName(base, group, list.length);
       files.push({ file: new File([bytes], name, { type: 'application/pdf' }), before });
     }
@@ -1912,16 +1914,16 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         : t('A página {pages}, de PDF, saiu como imagem: o texto dela não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }))
       : (useOcr ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR, sem o que estava sob as tarjas.', { pages: pagesText })
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }));
-    // O que o app ainda não garante (#54): a nota, e os carimbos que ficam de fora.
+    // O que o app ainda não garante (#54): a nota, e o carimbo que fica de fora.
     const pending = pendingNotes(list, groups, extras);
-    const covered = !redacted.length || !pending.redactions ? '' : t('Tarjas conferidas: não sobrou texto embaixo delas.');
+    const covered = !redacted.length ? '' : t('Tarjas conferidas: não sobrou texto embaixo delas.');
     // O cartão mostra o que foi conferido de verdade, como carimbo, e os avisos; o leitor de tela ouve tudo uma vez só,
     // pela região de aviso (que fica escondida na tela com o sucesso: o cartão já diz).
     const checks = [
       // Sem assinatura nem PDF/A, o PDF não leva metadado nenhum (pdf.js); assinado, leva o certificado e a hora,
       // e o PDF/A leva a identificação do padrão (XMP).
       !signer && !pdfa && pending.metadata && t('Sem metadados'),
-      redacted.length && pending.redactions && t('Tarjas conferidas: nada sob elas'),
+      redacted.length && t('Tarjas conferidas: nada sob elas'),
       password && t('Protegido com senha (AES-256)'),
       signer && t('Assinado por {name}', { name: signer.name }),
       pdfa && 'PDF/A-2b',
@@ -1999,7 +2001,7 @@ async function readPdfPage(engine, page) {
   const tools = await loadPdfTools();
   const number = state.pages.indexOf(page) + 1;
   const redacted = !!page.redactions?.length;
-  if (!redacted) {
+  if (!pdfAsImage(page)) {
     const { items } = await tools.pdfPageTextItems(page.doc, page.index).catch(() => {
       throw pdfPageError(t('Não deu para ler a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.', { n: number, name: page.name }));
     });
@@ -2023,14 +2025,14 @@ async function readPdfPage(engine, page) {
   }
 }
 
-// Palavras do OCR das páginas escaneadas de um PDF da lista (sem tarja: as tarjadas viram imagem), por página, com
+// Palavras do OCR das páginas escaneadas de um PDF da lista (sem as que viram imagem), por página, com
 // o giro do app em que foram lidas.
 function scannedWords(list, doc) {
-  return new Map(list.filter((page) => page.kind === 'pdf' && page.doc === doc && !page.redactions?.length && page.ocr?.words.length)
+  return new Map(list.filter((page) => page.kind === 'pdf' && page.doc === doc && !pdfAsImage(page) && page.ocr?.words.length)
     .map((page) => [page.index, { words: page.ocr.words, rotation: page.rotation }]));
 }
 
-// Página de PDF com tarja: desenhada pelo PDF.js na qualidade escolhida, com os pixels sob as tarjas pintados,
+// Página de PDF que sai como imagem (pdfAsImage): desenhada pelo PDF.js na qualidade escolhida, com os pixels sob as tarjas pintados,
 // e entra no PDF como foto. Sem o desenho de verdade (só o cartão), não dá para tarjar: nada sai.
 async function rasterizePdfPage(page, quality) {
   const tools = await loadPdfTools();
@@ -2038,8 +2040,13 @@ async function rasterizePdfPage(page, quality) {
     maxSide: quality.maxSide, rotation: page.rotation, number: page.number,
   });
   try {
-    if (!real) throw redactionError(t('Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.', { n: state.pages.indexOf(page) + 1, name: page.name }));
-    paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height);
+    const where = { n: state.pages.indexOf(page) + 1, name: page.name };
+    if (!real) {
+      throw redactionError(page.redactions?.length
+        ? t('Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.', where)
+        : t('Não deu para desenhar a página {n} (do PDF {name}), que só pode sair como imagem: o PDF não foi gerado.', where));
+    }
+    if (page.redactions?.length) paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height);
     const jpeg = new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer());
     const sideways = page.rotation % 180 !== 0;
     const width = sideways ? page.size.height : page.size.width;
@@ -2101,6 +2108,24 @@ async function checkRedactions(bytes, sources, built, file, files) {
       throw redactionError(t('A conferência achou texto sob uma tarja na página {n}: o PDF não foi gerado. Avise a gente, por favor.', { n: state.pages.indexOf(page) + 1 }));
     }
   }
+}
+
+/**
+ * Conferência do arquivo pronto, já assinado ou com senha: tudo o que está nele é usado por alguma página (ou é o que o
+ * próprio app põe). Vale para todo PDF que o app monta.
+ */
+async function checkContents(bytes, password) {
+  let left;
+  try {
+    const { openPdf, unusedObjects } = await import('./pdf-usage.js');
+    left = unusedObjects(await openPdf(bytes, { password: password || null }));
+  } catch (err) {
+    console.error(err);
+    throw redactionError(t('Não deu para conferir o PDF pronto. Confira a conexão e tente de novo: o PDF não foi gerado.'));
+  }
+  if (!left.length) return;
+  console.error('Sem uso no PDF:', left);
+  throw redactionError(t('A conferência achou no arquivo algo que nenhuma página mostra: o PDF não foi gerado. Avise a gente, por favor.'));
 }
 
 // "1,2 MB" ou, quando comprimiu, "1,2 MB (antes 4,8 MB, −75%)".
@@ -2302,8 +2327,9 @@ function fieldShown(control) {
   return !control.closest('.field').hidden;
 }
 
-// Página de PDF que vai sair como imagem: a que tem tarja (o texto embaixo precisa sumir do arquivo).
-const pdfAsImage = (page) => page.kind === 'pdf' && !!page.redactions?.length;
+// Página de PDF que vai sair como imagem: a que tem tarja (o texto embaixo precisa sumir do arquivo) e a que tem um
+// conteúdo que o app não consegue ler para saber o que ela usa (doc.unreadable, em pdf-usage.js).
+const pdfAsImage = (page) => page.kind === 'pdf' && (!!page.redactions?.length || !!page.doc.unreadable?.has(page.index));
 
 function updateSummaries() {
   const look = [

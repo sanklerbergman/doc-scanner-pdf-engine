@@ -68,7 +68,7 @@ function filledPage(doc, index) {
   }
   let key = null;
   if (fill.size) {
-    const copy = copyPages(doc, [index], { fill });
+    const copy = copyPages(doc, [index], { fill, whole: true });
     key = { bytes: buildPdf([{ copy: { source: copy, page: copy.pages.get(index) } }]) };
   }
   if (cached?.key) {
@@ -188,7 +188,7 @@ export async function openPdfFile(file, password = null) {
     // O PDF.js desenha uma cópia já decifrada, com as mesmas páginas que vão para o PDF novo: assim a senha não
     // precisa ficar guardada para as miniaturas.
     const all = doc.pages.map((_, index) => index);
-    const copy = copyPages(doc, all, { fill: safeFill(doc) });
+    const copy = copyPages(doc, all, { fill: safeFill(doc), whole: true });
     doc.previewBytes = buildPdf(all.map((index) => ({ copy: { source: copy, page: copy.pages.get(index) } })));
   }
   if (doc.isSigned()) {
