@@ -276,10 +276,12 @@ test('app: cada arquivo decide sozinho o que vira imagem, antes do OCR, e a conf
   const app = readFileSync(new URL('../web/js/app.js', import.meta.url), 'utf8');
   const order = ['drawnIn = await pagesDrawnIn(groups, list, covers)', 'const toRead = useOcr', 'const builtAt = (g, p)', 'await checkContents(bytes, password, ', 'hidden: hiddenPages(doc, group, list, covers[g])'].map((part) => app.indexOf(part));
   assert.ok(order.every((at, i) => at > (order[i - 1] ?? 0)), order.join(' '));
-  // Página com tarja conta como escondida, mesmo estando no arquivo.
+  // Página com tarja, ou com algo que o Editar tapou, conta como escondida, mesmo estando no arquivo.
   const body = app.slice(app.indexOf('function hiddenPages('), app.indexOf('async function pagesDrawnIn('));
   const hiddenPages = new Function(`${body}; return hiddenPages;`)();
   const doc = { pages: [0, 1, 2, 3] };
   const list = [{ doc, index: 0, redactions: [{}] }, { doc, index: 2, redactions: [] }, { doc: {}, index: 3 }, { doc, index: 1 }];
   assert.deepEqual(hiddenPages(doc, [0, 1, 2], list, [null, null, null]), [0, 1, 3]);
+  assert.deepEqual(hiddenPages(doc, [0, 1, 3], list, [null, {}, null]), [0, 2, 3]);
+  assert.deepEqual(hiddenPages(doc, [1, 3], list, [{}, {}]), [0, 1, 2, 3]);
 });

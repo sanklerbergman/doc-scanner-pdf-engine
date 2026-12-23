@@ -74,6 +74,18 @@ function scan(form = false) {
   }
   return canvas;
 }
+// Folhas de um PDF que dividem uma imagem ou um bloco: o texto vermelho está só na parte que a primeira mostra.
+function sharedPdf(form) {
+  const pageOf = (content) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents ${content} 0 R /Resources << /XObject << /X 8 0 R >> >> >>`;
+  const at = (y) => ({ data: form ? `q 1 0 0 1 0 ${y} cm /X Do Q` : `q 300 0 0 400 0 ${y} cm /X Do Q` });
+  const canvas = scan();
+  return makeRawPdf({
+    1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>', 3: pageOf(5), 4: pageOf(6), 5: at(0), 6: at(250),
+    8: form ? { dict: '/Type /XObject /Subtype /Form /BBox [0 0 300 400] /Resources << /Font << /F 9 0 R >> >>', data: drawnText() }
+      : { dict: `/Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8`, data: rgbOf(canvas) },
+    9: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+  }).bytes;
+}
 const rgbOf = ({ width, height, data }) => { const out = Buffer.alloc(width * height * 3); for (let i = 0; i < width * height; i++) for (let c = 0; c < 3; c++) out[i * 3 + c] = data[i * 4 + c]; return out; };
 const drawnText = () => TEXTS.map(([str, x, y, c]) => `BT ${c.map((v) => v / 255).join(' ')} rg /F 20 Tf ${x} ${PAGE.height - y} Td (${str}) Tj ET`).join('\n');
 function pdfOf(kind, { rotate = 0, form = false } = {}) {
@@ -93,6 +105,8 @@ const FILES = {
   pdf: () => new File([pdfOf('text')], 'a.pdf', { type: 'application/pdf' }),
   scan: () => new File([pdfOf('scan')], 'b.pdf', { type: 'application/pdf' }),
   'pdf girado': () => new File([pdfOf('text', { rotate: 90 })], 'e.pdf', { type: 'application/pdf' }),
+  'imagem dividida': () => new File([sharedPdf(false)], 'f.pdf', { type: 'application/pdf' }),
+  'bloco dividido': () => new File([sharedPdf(true)], 'g.pdf', { type: 'application/pdf' }),
   'pdf com campo': () => new File([pdfOf('text', { form: true })], 'h.pdf', { type: 'application/pdf' }),
   'scan com campo': () => new File([pdfOf('scan', { form: true })], 'i.pdf', { type: 'application/pdf' }),
   'photo com campo': () => new File([jpegOf(scan(true))], 'j.jpg', { type: 'image/jpeg' }),
@@ -392,10 +406,28 @@ test('PDF que já vem girado: imagem opaca tapa no lugar certo, e no errado não
   assert.equal(file.red, 0);
 });
 
-// ---------- Em todas as páginas ----------
-for (const kind of ['pdf', 'photo', 'word']) {
+// ---------- Objeto dividido por duas páginas, e "em todas as páginas" ----------
+for (const kind of ['imagem dividida', 'bloco dividido']) {
+  test(`${kind}: tapado numa página, não segue pela vizinha`, async () => {
+    const page = await open(kind, 2);
+    const original = await contents(await generate());
+    assert.ok(original.has(SECRET) || original.red > 100, 'a busca acha no arquivo sem edição');
+    await deps.saveEdits(page, COVER['imagem opaca']());
+    const file = await contents(await generate());
+    assert.ok(!file.has(SECRET));
+    assert.equal(file.red, 0);
+    const each = await generate({ '#output-mode': 'each' });
+    assert.equal(each.length, 2);
+    for (const bytes of each) {
+      const one = await contents(bytes);
+      assert.ok(!one.has(SECRET), 'um PDF por página');
+      assert.equal(one.red, 0, 'um PDF por página');
+    }
+  });
+}
+for (const kind of ['pdf', 'photo', 'word', 'bloco dividido']) {
   test(`${kind}: edição de "em todas as páginas" que cai sobre o texto`, async () => {
-    await open(kind);
+    await open(kind, kind === 'bloco dividido' ? 2 : 1);
     extra = ({ position }) => [words(`Página ${position}`, 20, 38, 80)];
     const file = await contents(await generate());
     assert.ok(!file.has(SECRET));
