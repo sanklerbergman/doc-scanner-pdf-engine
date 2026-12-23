@@ -1,7 +1,7 @@
 // O app inteiro (web/js/app.js) no Node: a tela é de mentira, e o resto é o de verdade, do arquivo aberto ao PDF pronto.
 // Serve para testar a ligação entre os módulos, que só existe no app.js.
 import { registerHooks } from 'node:module';
-import { Canvas, jpegOf, makeCanvas } from './canvas.js';
+import { Canvas, jpegOf, makeCanvas, pixelsOf } from './canvas.js';
 import { startRenderer } from './pdfjs.js';
 
 // Um elemento que aceita tudo o que a tela faz com ele. O que o app põe (textContent, value, hidden) fica guardado.
@@ -73,6 +73,13 @@ export async function startApp({ swap = {} } = {}) {
       return Object.hasOwn(swap, name) && !context.parentURL?.startsWith('data:') ? { url: wrapped(found.url, name), shortCircuit: true } : found;
     },
   });
+  // Só abre o "JPEG" dos testes (canvas.js).
+  globalThis.createImageBitmap = async (blob) => {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    if (bytes[3] !== 0xc0 || bytes.length !== 21 + ((bytes[7] << 8) | bytes[8]) * ((bytes[9] << 8) | bytes[10]) * 3) throw new Error('Imagem desconhecida');
+    return Object.assign(pixelsOf(bytes), { close() {} });
+  };
+  globalThis.ImageData ??= class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
   await import('../../web/js/app.js');
   return { find, files };
 }

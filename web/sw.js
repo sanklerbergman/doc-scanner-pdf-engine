@@ -65,6 +65,8 @@ const APP_FILES = [
   './js/ttf.js',
   './js/pdfa-fonts.js',
   './js/page-text.js',
+  './js/covered.js',
+  './js/page-cover.js',
   './js/suggest-name.js',
   './js/edits.js',
   './js/edit-shapes.js',

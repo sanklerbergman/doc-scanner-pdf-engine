@@ -13,6 +13,7 @@ import { setupPageZoom, MAX as ZOOM_MAX } from './page-zoom.js';
 import { targetAt, replacementMark, fitMark, isSwapMark, applyMarkText } from './replace-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 import { wordCount } from './page-text.js';
+import { unproven } from './pending-notes.js';
 import { t, plural } from './i18n.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -69,7 +70,9 @@ const TAP = 6; // px da tela: menos que isso, no canto do recorte, é um toque (
  * @param {(page) => boolean} deps.canCopy false enquanto o app gera o PDF
  * @param {(page) => Promise<{blob: Blob, width: number, height: number, redactions: object[]}>} deps.editBase a
  *   página para o modo Editar: como vai sair no PDF, sem as edições; o tamanho dela em pontos e as tarjas nela
- * @param {(page, list: object[]) => Promise<void>} deps.saveEdits grava as edições e atualiza a miniatura
+ * @param {(page, list: object[]) => Promise<string | void>} deps.saveEdits grava as edições e atualiza a miniatura;
+ *   devolve o aviso para a tela cheia, se alguma tapou conteúdo
+ * @param {(page, list: object[]) => Promise<string>} [deps.coverNote] o aviso, se estas edições tapam conteúdo; vazio, não
  * @param {(page) => boolean} [deps.canFill] a página é de um PDF com campos que dá para preencher
  * @param {(page) => Promise<{blob: Blob, width: number, height: number, form: object, index: number, rotation: number}>}
  *   [deps.fillBase] a página para o modo Preencher, como vai sair; o formulário, a página no PDF e o giro do app
@@ -81,7 +84,7 @@ const TAP = 6; // px da tela: menos que isso, no canto do recorte, é um toque (
  */
 export function setupViewer({
   renderProcessed, canCrop, viewHint = () => null, renderOriginal, detect, applyCrop, step, renderPlain, redactHint,
-  saveRedactions, copyText, canCopy, editBase, saveEdits, onClose, textTargets = null,
+  saveRedactions, copyText, canCopy, editBase, saveEdits, coverNote = null, onClose, textTargets = null,
   canFill = () => false, fillBase, saveForm, fillText = async () => null, formHint = async () => null,
 }) {
   const dialog = $('#viewer');
@@ -532,7 +535,7 @@ export function setupViewer({
     if (mine !== token) return;
     redact.hidden = false;
     redactActions.hidden = false;
-    redactNote.hidden = page.kind !== 'pdf';
+    redactNote.hidden = !unproven(page);
     if (redactNote.hidden) redactActions.removeAttribute('aria-describedby');
     else redactActions.setAttribute('aria-describedby', 'redact-note');
     hint.textContent = redactHint(page);
@@ -1086,14 +1089,14 @@ export function setupViewer({
   // editor desenha por cima, com as tarjas, na ordem em que foram criadas (#52).
 
   let loading = null;
-  // Ao sair do modo Editar (Aplicar ou Cancelar), o foco volta para o botão "Editar".
-  const leaveEdit = () => {
-    showView();
+  // Ao sair do modo Editar (Aplicar ou Cancelar), o foco volta para o botão "Editar"; o aviso fica na dica.
+  const leaveEdit = (note) => {
+    showView(note);
     editButton.focus();
   };
   const loadEditor = () => (loading ??= import('./editor.js').then(async ({ setupEditor, loadTools }) => {
     await loadTools(); // as ferramentas das outras fases, antes de a barra ser montada
-    return (editor = setupEditor({ stage, hint, save: saveEdits, confirm: confirmDiscard, leave: leaveEdit, zoom }));
+    return (editor = setupEditor({ stage, hint, save: saveEdits, warn: coverNote, confirm: confirmDiscard, leave: leaveEdit, zoom }));
   }).catch((err) => {
     loading = null; // sem rede e sem cache: tenta de novo na próxima vez
     throw err;

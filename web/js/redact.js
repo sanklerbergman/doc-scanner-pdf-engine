@@ -73,15 +73,17 @@ export function paintRedactions(ctx, list, width, height) {
  *   documento e, com as edições, na ordem de criação (pdf.js).
  * @param {{width: number, height: number, items: object[]}} page
  * @param {Array<{x0: number, y0: number, x1: number, y1: number}>} rects tarjas na página antes do giro
+ * @param {(letter: {x0: number, y0: number, x1: number, y1: number}) => boolean} [covered] a letra (de 0 a 1 na página
+ *   antes do giro) que uma edição tapou (page-cover.js): sai também
  * @returns {{items: object[], images: Array<{item: object, areas: object[]}>}}
  */
-export function redactLayout(page, rects) {
+export function redactLayout(page, rects, covered = null) {
   const boxes = rects.map(({ x0, y0, x1, y1, ...extra }) => ({ ...extra, x0: x0 * page.width, y0: y0 * page.height, x1: x1 * page.width, y1: y1 * page.height }));
   const items = [];
   const images = [];
   for (const item of page.items) {
     if (item.type === 'text') {
-      items.push(...redactText(item, boxes));
+      items.push(...redactText(item, boxes, covered && ((x0, y0, x1, y1) => covered({ x0: x0 / page.width, y0: y0 / page.height, x1: x1 / page.width, y1: y1 / page.height }))));
     } else if (item.type === 'image') {
       const area = { x0: item.x, y0: item.y, x1: item.x + item.w, y1: item.y + item.h };
       const hits = boxes.filter((box) => overlaps(box, area));
@@ -114,20 +116,21 @@ const LETTER_BOTTOM = 0.22; // abaixo da linha de base (letras como "g" e "p")
 const MIN_COVER = 0.2;
 const MIN_WIDTH = 0.01; // em pontos: só encostar de lado não conta
 
-function redactText(item, boxes) {
+function redactText(item, boxes, gone) {
   const baseline = item.y - (item.rise ?? 0);
   const top = baseline - item.size * LETTER_TOP;
   const bottom = baseline + item.size * LETTER_BOTTOM;
   const minHeight = (bottom - top) * MIN_COVER;
   const hits = boxes.filter((box) => Math.min(bottom, box.y1) - Math.max(top, box.y0) >= minHeight);
-  if (!hits.length) return [item];
+  if (!hits.length && !gone) return [item];
   const out = [];
   let run = '';
   let runX = item.x;
   let x = item.x;
   for (const char of item.text) {
     const advance = textWidth(char, item.font, item.size) + (char === ' ' ? item.wordSpacing ?? 0 : 0);
-    const covered = hits.some((box) => Math.min(x + Math.max(advance, MIN_WIDTH * 2), box.x1) - Math.max(x, box.x0) > MIN_WIDTH);
+    const covered = hits.some((box) => Math.min(x + Math.max(advance, MIN_WIDTH * 2), box.x1) - Math.max(x, box.x0) > MIN_WIDTH)
+      || (char.trim() && gone?.(x, top, x + advance, bottom));
     if (covered) {
       if (run.trim()) out.push({ ...item, x: runX, text: run });
       run = '';
@@ -137,6 +140,7 @@ function redactText(item, boxes) {
     }
     x += advance;
   }
+  if (run === item.text) return [item];
   if (run.trim()) out.push({ ...item, x: runX, text: run });
   return out;
 }
