@@ -239,6 +239,147 @@ for (const [what, make] of Object.entries(DOUBTS)) {
   test(`na dúvida, recusado: ${what}`, () => refuses(make()));
 }
 
+// ---------- As listas de recursos que o PDF.js soma ----------
+
+/** A mesma folha, com o carimbo e o bloco só na lista do nível de cima ou na do próprio conteúdo. A da página só tem a fonte. */
+function elsewhere(where, change = {}) {
+  const objects = sheets(change);
+  const list = '/XObject << /Im 7 0 R /Fm 8 0 R >>';
+  objects[3] = '<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F 9 0 R >> >> >>';
+  if (where === 'no nível de cima') objects[2] = objects[2].replace('/Kids', `/Resources << ${list} >> /Kids`);
+  else objects[5].dict = `/Resources << ${list} >>`;
+  return objects;
+}
+const preview = async (page) => pixelsOf(new Uint8Array(await (await deps.renderProcessed(page)).arrayBuffer()));
+
+for (const where of ['no nível de cima', 'no próprio conteúdo']) {
+  for (const [format, make] of Object.entries(FORMATS)) {
+    const name = format === 'com senha' ? 'senha.pdf' : undefined;
+    test(`PDF ${format}, imagem estragada numa lista ${where}: recusado, também ao lado de uma citação do que não existe`, async () => {
+      for (const page of ['', '/Nada Do']) await refuses(await make(elsewhere(where, { page, stamp: BROKEN })), name);
+    });
+  }
+  test(`imagem boa numa lista ${where}, mais uma citação do que não existe: o PDF e a prévia saem com a imagem`, async () => {
+    const expected = await open(FORMATS.normal(sheets()));
+    const seen = await preview(expected);
+    await deps.saveRedactions(expected, [COVER]);
+    const [clean] = await generate();
+    assert.ok(ink(clean.picture, 0.6, 1) > 100);
+    const sheet = await open(FORMATS.normal(elsewhere(where, { page: '/Nada Do' })));
+    assert.equal(sheet.drawn, true, 'a prévia está inteira');
+    assert.ok(Buffer.from((await preview(sheet)).data).equals(Buffer.from(seen.data)), 'a mesma prévia');
+    await deps.saveRedactions(sheet, [COVER]);
+    const [file] = await generate();
+    assert.ok(file, said());
+    assert.ok(Buffer.from(file.picture.data).equals(Buffer.from(clean.picture.data)), 'os mesmos pontos');
+  });
+}
+
+test('PDF com senha e imagem boa só no nível de cima, sem citação do que não existe: a página continua marcada com falta', async () => {
+  // A cópia que o app desenha só leva a lista da página: a imagem falta nela, e isso não pode passar em silêncio.
+  const bytes = await FORMATS['com senha'](elsewhere('no nível de cima'));
+  assert.equal((await open(bytes, 'senha.pdf')).drawn, false);
+  await refuses(bytes, 'senha.pdf');
+});
+
+test('PDF com senha e camadas, imagem na lista do próprio conteúdo: a lista vale também com o conteúdo refeito', async () => {
+  const objects = elsewhere('no próprio conteúdo', { page: '/OC /C BDC 0 0 5 5 re f EMC', stamp: BROKEN, more: { 10: '<< /Type /OCG /Name (a) >>' } });
+  objects[1] = '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [10 0 R] /D << /OFF [10 0 R] >> >> >>';
+  objects[3] = objects[3].replace('/Font', '/Properties << /C 10 0 R >> /Font');
+  await refuses(await FORMATS['com senha'](objects), 'senha.pdf');
+});
+
+test('conteúdo que também aparece dentro de um bloco do nível de cima, com a imagem na lista desse bloco: recusado', async () => {
+  const objects = sheets({ more: {
+    10: { dict: '/Type /XObject /Subtype /Form /BBox [0 0 200 300] /Resources << /XObject << /Parte 11 0 R /Selo 7 0 R >> >>', data: '/Parte Do' },
+    11: { dict: '/Type /XObject /Subtype /Form /BBox [0 0 200 300]', data: 'q 70 0 0 100 100 20 cm /Selo Do Q' },
+  } });
+  objects[2] = objects[2].replace('/Kids', '/Resources << /XObject << /Alto 10 0 R /Parte 11 0 R >> >> /Kids');
+  objects[3] = '<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F 9 0 R >> >> >>';
+  objects[5] = { data: 'BT /F 12 Tf 20 220 Td (SEGREDO77) Tj ET /Parte Do /Alto Do' };
+  await refuses(makeRawPdf(objects).bytes);
+});
+
+// ---------- A busca nos bytes ----------
+
+/** O que withoutAbsent lê: onde cada leitura de dados começa e quantos bytes viram texto na busca. */
+async function measured(bytes) {
+  const { withoutAbsent } = await import('../web/js/pdf-absent.js');
+  const doc = await openPdf(bytes);
+  const starts = [];
+  const { readStream } = doc;
+  doc.readStream = function (dict, pos) { starts.push(pos); return readStream.call(this, dict, pos); };
+  const { decode } = TextDecoder.prototype;
+  let searched = 0;
+  TextDecoder.prototype.decode = function (data, ...rest) { searched += data?.byteLength ?? 0; return decode.call(this, data, ...rest); };
+  try {
+    return { result: await withoutAbsent(doc, 0, false), starts, searched };
+  } finally {
+    TextDecoder.prototype.decode = decode;
+  }
+}
+
+/** O PDF salvo várias vezes: cada vez, os mesmos objetos com outro tamanho. */
+function saved(times, objectsOf) {
+  let file = null;
+  let last = 0;
+  for (let i = 0; i < times; i++) {
+    last = file?.bytes.length ?? 0;
+    file = makeRawPdf(objectsOf(i), file ? { start: file.bytes, prev: file.xrefOffset } : {});
+  }
+  return { bytes: file.bytes, last };
+}
+
+test('PDF de 5 MB regravado três vezes, com /Length num objeto à parte: os dados das versões antigas não são lidos', async () => {
+  const line = '0 0 5 5 re f\n';
+  const { bytes, last } = saved(4, (i) => {
+    const objects = sheets(lost);
+    for (let k = 0; k < 6; k++) {
+      const data = line.repeat(16000 + i * 100 + k);
+      objects[20 + k * 2] = `<< /Length ${21 + k * 2} 0 R >>\nstream\n${data}\nendstream`;
+      objects[21 + k * 2] = String(data.length);
+    }
+    objects[3] = objects[3].replace('/Contents 5 0 R', '/Contents [5 0 R 20 0 R]');
+    return objects;
+  });
+  assert.ok(bytes.length > 4.5e6, String(bytes.length));
+  const { result, starts, searched } = await measured(bytes);
+  assert.ok(result, 'a citação sai');
+  assert.deepEqual(starts.filter((pos) => pos < last), []);
+  assert.ok(searched < bytes.length * 1.5, `${searched} de ${bytes.length}`);
+});
+
+const pack = (numbers, length) => `<< /Type /ObjStm /N ${numbers.length} /First ${numbers.map((n) => `${n} 0 `).join('').length} /Length ${length} >>\nstream\n${numbers.map((n) => `${n} 0 `).join('')}<< >>\nendstream`;
+test('muitos pacotes de objetos antigos com o tamanho errado: cada um é lido só até o fim dele, e o que há neles conta', async () => {
+  const make = (inside) => saved(2, () => {
+    const objects = sheets(lost);
+    for (let k = 0; k < 400; k++) objects[100 + k] = pack([600 + k], '99 0 R');
+    objects[399] = pack([inside], '99 0 R');
+    objects[99] = '1';
+    objects[700] = { data: ' '.repeat(2e6) };
+    return objects;
+  }).bytes;
+  const bytes = make(5000);
+  const { result, starts, searched } = await measured(bytes);
+  assert.ok(result);
+  assert.ok(starts.length < 20, `${starts.length} leituras sem limite`);
+  assert.ok(searched < bytes.length * 3, `${searched} de ${bytes.length}`);
+  assert.equal((await measured(make(90))).result, null, 'o objeto citado está num pacote');
+});
+
+for (const [what, object] of Object.entries({
+  'um dicionário ilegível que pode ser um pacote': '<< /Type /ObjStm /N 1 /First 5 (x) >>\nstream\n90 0 << >>\nendstream',
+  'um dicionário ilegível com o nome escrito de outro jeito': '<< /Type /Obj#53tm /N 1 (x) >>\nstream\n90 0 << >>\nendstream',
+})) {
+  test(`na dúvida, recusado: ${what}`, async () => {
+    assert.equal((await measured(makeRawPdf(sheets({ ...lost, more: { 10: object } })).bytes)).result, null);
+  });
+}
+test('dicionário ilegível que não é pacote, dicionário maior que o primeiro pedaço lido e sumário com /First não atrapalham', async () => {
+  const more = { 10: '<< /Title (x) (y) 3 >>', 11: `<< /Lista [${'9 0 R '.repeat(20000)}] >>`, 12: '<< /Type /Outlines /First 13 0 R /Last 13 0 R >>', 13: '<< /Title (a) >>' };
+  assert.ok((await measured(makeRawPdf(sheets({ ...lost, more })).bytes)).result);
+});
+
 // ---------- Aba aberta na versão anterior ----------
 
 // Os módulos que a aba já carregou continuam os antigos. O antigo aqui é o de agora só com os nomes que a versão no ar exporta.

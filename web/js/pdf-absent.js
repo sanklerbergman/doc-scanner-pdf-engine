@@ -3,11 +3,12 @@
 // app separa os dois casos: só sai a chamada do que com certeza não existe, e a página é desenhada de novo, sem ela. Se
 // ainda faltar alguma coisa nesse desenho, a página continua recusada. O aviso da #68 não muda.
 //
-// Não existe: o nome não está na lista do bloco (e em nenhuma outra que a página alcança ele é algo), ou aponta para um
-// objeto que a tabela do arquivo não tem e que uma busca nos bytes também não acha, nem solto nem dentro de um pacote de
-// objetos. Todo o resto é dúvida, e na dúvida a chamada fica: objeto na tabela que não deu para ler, tabela refeita, pacote
-// ou conteúdo ilegível.
-import { PdfDict, PdfRef, PdfStream, isName, copyPages } from './pdf-reader.js';
+// Não existe: em todas as listas de recursos que a página alcança, o nome não está ou aponta para um objeto que a tabela do
+// arquivo não tem e que uma busca nos bytes também não acha, nem solto nem dentro de um pacote de objetos. Contam as listas
+// que o PDF.js soma: a da página, as de todos os níveis de cima, a do dicionário do próprio conteúdo e as dos blocos,
+// padrões, letras e anotações. Todo o resto é dúvida, e na dúvida a chamada fica: objeto na tabela que não deu para ler,
+// tabela refeita, pacote ou conteúdo ilegível.
+import { PdfDict, PdfRef, PdfStream, Parser, isName, copyPages } from './pdf-reader.js';
 import { Unreadable, decodeContent, contentNames, readContent, pageContents, current, sameBytes } from './pdf-usage.js';
 import * as usage from './pdf-usage.js';
 import * as append from './pdf-append.js';
@@ -21,29 +22,91 @@ const { write } = append;
 const DOUBT = Symbol('dúvida');
 const CHUNK = 1 << 20;
 const OVERLAP = 256; // um cabeçalho "12 0 obj" cortado entre dois pedaços
-const HEADER = /(?<!\d)(\d{1,10})[\s\0]{1,100}\d{1,10}[\s\0]{1,100}obj/g;
+const HEADER = /(?<!\d)(\d{1,50})[\s\0]{1,100}\d{1,10}[\s\0]{1,100}obj/g;
+const MAX_DICT = 1 << 20;
+const latin1 = new TextDecoder('latin1');
 
 // ---------- O que está no arquivo ----------
 
-/** Os números de todos os objetos que aparecem nos bytes, estejam ou não na tabela; null se algum pacote não dá para ler. */
+// O dicionário que vem logo depois de "obj", sem ler os dados: os de uma versão antiga podem não ter fim conhecido, e procurar
+// o fim de cada um pararia a tela. null: não é um dicionário. O que não se lê, mas pode ser um pacote de objetos, recusa.
+// spend: conta os bytes lidos, para a soma ter limite.
+function dictAt(bytes, at, spend) {
+  for (let size = 4096; ; size *= 16) {
+    const part = bytes.subarray(at, at + size);
+    const last = size >= MAX_DICT || part.length < size;
+    const parser = new Parser(part);
+    let dict = null;
+    let other = false;
+    try {
+      parser.skip();
+      if (parser.pos + 1 < part.length && !(part[parser.pos] === 0x3c && part[parser.pos + 1] === 0x3c)) {
+        other = true;
+      } else {
+        dict = parser.value();
+        parser.skip();
+      }
+    } catch { dict = null; }
+    spend(dict || other ? parser.pos : part.length);
+    if (other) return null;
+    if (dict && (last || parser.pos + 6 <= part.length)) {
+      const stream = latin1.decode(part.subarray(parser.pos, parser.pos + 6)) === 'stream';
+      return { dict, data: stream ? at + parser.pos + 6 : null };
+    }
+    if (!last) continue; // pode só ter acabado o pedaço
+    const text = latin1.decode(part);
+    const end = text.indexOf('endobj');
+    if (end < 0 || /First|ObjStm|#/.test(text.slice(0, end))) throw new Unreadable();
+    return null;
+  }
+}
+
+// Os dados de um pacote de objetos, a partir do fim da palavra "stream".
+function packAt(doc, dict, at, spend) {
+  const { bytes } = doc;
+  let pos = at;
+  if (bytes[pos] === 13) pos++;
+  if (bytes[pos] === 10) pos++;
+  const length = doc.resolve(dict.get('Length'));
+  const after = Number.isInteger(length) && length >= 0 ? latin1.decode(bytes.subarray(pos + length, pos + length + 12)) : '';
+  if (after.trimStart().startsWith('endstream')) {
+    return new PdfStream(dict, bytes.subarray(pos, pos + length));
+  }
+  for (let from = pos; from < bytes.length; from += 4096) { // tamanho errado: até o primeiro "endstream"
+    const part = bytes.subarray(from, from + 4096 + 8);
+    spend(part.length);
+    const found = latin1.decode(part).indexOf('endstream');
+    if (found < 0) continue;
+    let end = from + found;
+    while (end > pos && (bytes[end - 1] === 10 || bytes[end - 1] === 13)) end--;
+    return new PdfStream(dict, bytes.subarray(pos, end));
+  }
+  throw new Unreadable();
+}
+
+/** Os números de todos os objetos que aparecem nos bytes, estejam ou não na tabela. Recusa se algum pacote não dá para ler. */
 async function numbersIn(doc) {
   const found = new Set();
+  const { bytes } = doc;
   const reader = Object.create(doc, { decoded: { value: 0, writable: true } }); // a conta do que já foi descompactado é só daqui
-  const latin1 = new TextDecoder('latin1');
-  for (let from = 0; from < doc.bytes.length; from += CHUNK) {
+  let left = bytes.length * 2 + 16 * CHUNK; // arquivo normal fica muito abaixo; o feito para prender a tela é recusado
+  const spend = (count) => { left -= count; if (left < 0) throw new Unreadable(); };
+  for (let from = 0; from < bytes.length; from += CHUNK) {
     const start = Math.max(0, from - OVERLAP);
-    for (const match of latin1.decode(doc.bytes.subarray(start, from + CHUNK)).matchAll(HEADER)) {
+    for (const match of latin1.decode(bytes.subarray(start, from + CHUNK)).matchAll(HEADER)) {
       const num = Number(match[1]);
       const offset = start + match.index;
       found.add(num);
+      const head = dictAt(bytes, offset + match[0].length, spend);
+      if (!head || head.data === null || !(head.dict.has('First') || isName(doc.resolve(head.dict.get('Type')), 'ObjStm'))) continue;
       const entry = doc.entries.get(num);
       const listed = entry?.type === 1 && entry.offset === offset;
-      const value = listed ? doc.object(num) : doc.parseObjectAt(offset)?.value;
-      if (!(value instanceof PdfStream) || !(isName(doc.resolve(value.dict.get('Type')), 'ObjStm') || value.dict.has('First'))) continue;
-      if (!listed && doc.security) return null; // cifrado, e a chave já foi embora
-      const [count, first] = ['N', 'First'].map((key) => doc.resolve(value.dict.get(key)));
-      const header = latin1.decode((await reader.decode(value)).subarray(0, first)).split(/[\s\0]+/).filter(Boolean);
-      if (!(count >= 0) || header.length !== count * 2 || !header.every((each) => /^\d+$/.test(each))) return null;
+      if (!listed && doc.security) throw new Unreadable(); // cifrado, e a chave já foi embora
+      const pack = doc.security ? doc.object(num) : packAt(doc, head.dict, head.data, spend);
+      if (!(pack instanceof PdfStream)) throw new Unreadable();
+      const [count, first] = ['N', 'First'].map((key) => doc.resolve(pack.dict.get(key)));
+      const header = latin1.decode((await reader.decode(pack)).subarray(0, first)).split(/[\s\0]+/).filter(Boolean);
+      if (!(count >= 0) || header.length !== count * 2 || !header.every((each) => /^\d+$/.test(each))) throw new Unreadable();
       header.forEach((each, i) => { if (i % 2 === 0) found.add(Number(each)); });
     }
   }
@@ -68,15 +131,11 @@ async function follow(doc, value) {
   return value ?? null;
 }
 
-/** O nome numa lista de recursos: 'fora' (a lista não o tem), 'nada' (aponta para o que não existe), 'algo' ou 'dúvida'. */
-async function named(doc, resources, name) {
+/** Os desenhos de uma lista de recursos: o dicionário, null se não há ou DOUBT. */
+async function drawings(doc, resources) {
   let list = await follow(doc, resources);
   if (list instanceof PdfDict) list = await follow(doc, list.get('XObject'));
-  if (list === null) return 'fora';
-  if (!(list instanceof PdfDict)) return 'dúvida';
-  if (!list.has(name)) return 'fora';
-  const value = await follow(doc, list.get(name));
-  return value === null ? 'nada' : value instanceof PdfStream ? 'algo' : 'dúvida';
+  return list === null || list instanceof PdfDict ? list : DOUBT;
 }
 
 // ---------- A página sem as chamadas ----------
@@ -107,47 +166,94 @@ function blank(data, names) {
 async function withoutCalls(doc, index) {
   const page = doc.pages[index];
   const budget = { left: doc.limits.maxDecoded ?? 1024 * 1024 * 1024 };
-  const lists = new Set([page.attrs.Resources]);
-  const contents = new Map(); // o primeiro stream → o conteúdo, com as listas em que ele é lido (inside)
+  const lists = []; // todas as listas de recursos que a página alcança, cada uma uma vez
+  const known = new Set();
+  const reach = (resources) => {
+    const list = doc.resolve(resources) ?? resources;
+    if (list === undefined || known.has(list)) return;
+    known.add(list);
+    lists.push(resources);
+  };
+  const contents = new Map(); // o primeiro stream → o conteúdo; left: os nomes que faltam na lista mais próxima dele
   const read = async (streams, resources) => {
-    lists.add(resources);
+    reach(resources);
     if (!contents.has(streams[0])) {
       const parts = [];
       for (const stream of streams) parts.push(await decodeContent(doc, current(doc, stream), budget));
       const data = new Uint8Array(parts.reduce((sum, part) => sum + part.length + 1, 0)).fill(10);
       let pos = 0;
       for (const part of parts) { data.set(part, pos); pos += part.length + 1; }
-      contents.set(streams[0], { streams, parts, data, names: contentNames(data), inside: new Set() });
+      contents.set(streams[0], { streams, parts, data, names: contentNames(data), near: new Set(), left: new Map() });
     }
     const content = contents.get(streams[0]);
     if (content.streams.length !== streams.length) throw new Unreadable(); // conteúdo da página e bloco ao mesmo tempo
-    content.inside.add(resources);
+    const near = doc.resolve(resources);
+    if (content.near.has(near)) return content.names;
+    content.near.add(near);
+    for (const [key, names] of Object.entries(content.names)) {
+      const map = names.size ? doc.resolve(near?.get?.(key)) : null;
+      for (const name of names) {
+        if (map instanceof PdfDict && map.has(name)) continue;
+        if (!content.left.has(`${key}/${name}`)) content.left.set(`${key}/${name}`, { key, name, next: 0 });
+      }
+    }
     return content.names;
   };
   const { queue, form, use, step, startPage } = walker(doc, { role() {}, use() {}, failed() {} });
   startPage(page.attrs.Resources);
   const own = pageContents(doc, index);
   if (own.length) use(await read(own, page.attrs.Resources), page.attrs.Resources);
-  for (const stream of annotationForms(doc, page)) form(stream, page.attrs.Resources);
-  while (queue.length) {
-    const [stream, resources] = queue.pop();
-    step(stream, resources, await read([stream], resources));
+  // O PDF.js soma à lista da página as de todos os níveis de cima e, antes dela, a do dicionário do próprio conteúdo (o do
+  // arquivo: o conteúdo refeito sem as camadas ocultas não a leva).
+  reach(page.attrs.Resources);
+  const nodes = new Set();
+  for (let node = page.node; node !== null && !nodes.has(node); node = await follow(doc, node.get('Parent'))) {
+    if (!(node instanceof PdfDict)) throw new Unreadable();
+    nodes.add(node);
+    reach(node.get('Resources'));
   }
+  for (const { dict } of pageContents(Object.create(doc, { layers: { value: null } }), index)) {
+    if (!dict.has('Resources')) continue;
+    reach(dict.get('Resources'));
+    if (own.length) use(await read(own, dict.get('Resources')), dict.get('Resources'));
+  }
+  for (const stream of annotationForms(doc, page)) form(stream, page.attrs.Resources);
+  // O nome que falta na lista mais próxima pode vir de outra: o bloco que está lá também é lido, com o que ele chama.
+  let tries = 200000;
+  const nothing = contentNames(new Uint8Array(0));
+  const elsewhere = () => {
+    for (const { left } of contents.values()) {
+      for (const each of left.values()) {
+        for (; each.next < lists.length; each.next++) {
+          if (tries-- <= 0) throw new Unreadable();
+          use({ ...nothing, [each.key]: new Set([each.name]) }, lists[each.next]);
+        }
+      }
+    }
+    return queue.length > 0;
+  };
+  do {
+    while (queue.length) {
+      const [stream, resources] = queue.pop();
+      step(stream, resources, await read([stream], resources));
+    }
+  } while (elsewhere());
 
-  // Nome fora da lista do bloco: vários leitores o procuram nas de fora. Se em alguma ele é algo, não é um que não existe.
-  const absent = async (name, resources) => {
-    const here = await named(doc, resources, name);
-    if (here !== 'fora') return here === 'nada';
-    for (const list of lists) if (!['fora', 'nada'].includes(await named(doc, list, name))) return false;
+  const maps = [];
+  for (const list of lists) maps.push(await drawings(doc, list));
+  const answers = new Map();
+  const absent = async (name) => {
+    for (const map of maps) {
+      if (map === DOUBT || (map?.has(name) && await follow(doc, map.get(name)) !== null)) return false;
+    }
     return true;
   };
   const out = new Map();
-  for (const { streams, parts, data, names, inside } of contents.values()) {
+  for (const { streams, parts, data, names } of contents.values()) {
     const gone = new Set();
     for (const name of names.XObject) {
-      let all = true;
-      for (const list of inside) all &&= await absent(name, list);
-      if (all) gone.add(name);
+      if (!answers.has(name)) answers.set(name, await absent(name));
+      if (answers.get(name)) gone.add(name);
     }
     if (!gone.size) continue;
     const clean = blank(data, gone);
