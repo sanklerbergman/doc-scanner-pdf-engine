@@ -1,6 +1,6 @@
 {
   "name": "doc-scanner-pdf-engine",
-  "version": "5.13.5",
+  "version": "5.13.6",
   "description": "Foto, Word ou PDF: tudo vira PDF, 100% no navegador. Sem upload, sem rastreio.",
   "private": true,
   "type": "module",
