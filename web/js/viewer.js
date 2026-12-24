@@ -13,7 +13,7 @@ import { setupPageZoom, MAX as ZOOM_MAX } from './page-zoom.js';
 import { targetAt, replacementMark, fitMark, isSwapMark, applyMarkText } from './replace-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 import { wordCount } from './page-text.js';
-import { unproven } from './pending-notes.js';
+import { redactNote as noteFor } from './pending-notes.js';
 import { t, plural } from './i18n.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -535,7 +535,8 @@ export function setupViewer({
     if (mine !== token) return;
     redact.hidden = false;
     redactActions.hidden = false;
-    redactNote.hidden = !unproven(page);
+    redactNote.textContent = noteFor(page);
+    redactNote.hidden = !redactNote.textContent; // antes do zoom: a altura dele sai da área da página
     if (redactNote.hidden) redactActions.removeAttribute('aria-describedby');
     else redactActions.setAttribute('aria-describedby', 'redact-note');
     hint.textContent = redactHint(page);
@@ -827,7 +828,7 @@ export function setupViewer({
         showOptions();
       }
       hint.textContent = markColor === 'white'
-        ? (page.kind === 'pdf' ? t('Tarja branca.') : t('Tarja branca: o que fica embaixo é apagado do mesmo jeito, mas quem recebe o PDF não vê que algo foi tirado.'))
+        ? (noteFor(page) ? t('Tarja branca.') : t('Tarja branca: o que fica embaixo é apagado do mesmo jeito, mas quem recebe o PDF não vê que algo foi tirado.'))
         : t('Tarja preta.');
     });
   }
@@ -835,8 +836,8 @@ export function setupViewer({
   // Escrever por cima: o painel abre com o texto da tarja selecionada.
   // A tarja do Trocar texto (com o tamanho da letra do original) tem outro título, outra explicação e seletor de letra.
   const isSwap = isSwapMark;
-  // Em página de PDF, só a parte da medida: o que o app ainda não garante está no aviso fixo (redactNote).
-  const textNoteFor = (mark) => (page.kind === 'pdf' ? (isSwap(mark)
+  // Com o aviso fixo à vista (redactNote), só a parte da medida.
+  const textNoteFor = (mark) => (noteFor(page) ? (isSwap(mark)
     ? t('Se o texto for mais comprido, a tarja cresce para a direita.')
     : t('Para a letra ficar menor, deixe a tarja mais baixa.')) : isSwap(mark)
     ? t('O texto original sai do PDF, e este vai no lugar, com a letra do mesmo tamanho. Se ele for mais comprido, a tarja cresce para a direita.')

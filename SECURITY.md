@@ -16,7 +16,7 @@ Este é um projeto de comunidade, mantido no tempo livre: não há recompensa em
 - O arquivo do certificado digital (.pfx), a chave ou a senha saindo do aparelho, ficando guardados ou aparecendo no console. (O certificado público vai no PDF assinado de propósito: é por ele que quem recebe confere quem assinou.)
 - Um PDF entregue como "assinado" sem que a assinatura confira.
 - Uma assinatura acrescentada a um PDF que já existe que mude o original ou faça uma assinatura anterior deixar de valer.
-- Texto ou imagem que estava sob uma tarja, ou que uma edição do Editar tapou, chegando ao PDF gerado (selecionável, escondido ou recuperável de qualquer forma) ou ao texto copiado da página. No Editar, o app ainda não garante isso e avisa na tela.
+- Texto ou imagem que estava sob uma tarja, ou que uma edição do Editar tapou, chegando ao PDF gerado (selecionável, escondido ou recuperável de qualquer forma) ou ao texto copiado da página. No Editar, o app ainda não garante isso e avisa na tela. Tarja sobre imagem, em Word ou em foto: ainda não garantimos que ela esconda tudo quando está justa demais. Deixe em volta do dado uma margem com três vezes a altura das letras dele e, se ele for sensível, não compartilhe esse PDF por enquanto.
 - O texto reconhecido pelo OCR ou copiado de uma página indo para o console, ficando guardado ou saindo do aparelho, ou indo para a área de transferência sem a pessoa tocar em "Copiar texto".
 - Dados achados pela busca de dados para tarjar indo para o console, ficando guardados ou saindo do aparelho.
 - A senha de um PDF (a digitada para abrir ou a escolhida para proteger) saindo do aparelho, ficando guardada ou aparecendo no console, ou um PDF "protegido com senha" que abre sem ela.
@@ -47,7 +47,7 @@ This is a community project, maintained in spare time: there is no cash reward, 
 - The digital certificate file (.pfx), the key or the password leaving the device, being kept or showing up in the console. (The public certificate goes into the signed PDF on purpose: it's how the recipient checks who signed.)
 - A PDF delivered as "signed" without the signature checking out.
 - A signature appended to an existing PDF that changes the original or makes an earlier signature stop being valid.
-- Text or image that was under a redaction, or covered by an edit made in Edit, reaching the generated PDF (selectable, hidden or recoverable in any way) or the text copied from the page. In Edit, the app can't guarantee this yet and says so on screen.
+- Text or image that was under a redaction, or covered by an edit made in Edit, reaching the generated PDF (selectable, hidden or recoverable in any way) or the text copied from the page. In Edit, the app can't guarantee this yet and says so on screen. Redaction over an image, in Word or in a photo: we can't guarantee yet that it hides everything when it is too tight. Leave a margin around the data three times as tall as its letters and, if it is sensitive, don't share that PDF for now.
 - Text recognized by OCR or copied from a page going to the console, being kept or leaving the device, or going to the clipboard without the person tapping "Copy text".
 - Data found by the find-data-to-redact search going to the console, being kept or leaving the device.
 - A PDF password (the one typed to open it or the one chosen to protect it) leaving the device, being kept or showing up in the console, or a "password-protected" PDF that opens without it.

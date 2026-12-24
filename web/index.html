@@ -397,7 +397,7 @@
     </div>
     <!-- Aviso fixo do modo Editar (js/editor.js mostra e esconde): fica no alto, fora da dica, que troca a cada ação. -->
     <p id="edit-note" class="edit-note" hidden>Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.</p>
-    <!-- O mesmo aviso no Tarjar, no Substituir e no Trocar texto, só em página de PDF (js/viewer.js). -->
+    <!-- O mesmo aviso no Tarjar, no Substituir e no Trocar texto; em foto e em Word com imagem, o texto é outro (js/pending-notes.js). -->
     <p id="redact-note" class="edit-note" hidden>Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.</p>
     <!-- Moldura: as setas de anterior/próxima ficam nas laterais, como num leitor de PDF, e não rolam junto
          com a imagem ampliada. Também dá para usar as setas do teclado ou deslizar o dedo. -->
@@ -503,7 +503,7 @@
     <section id="redact-text-panel" class="text-panel" role="group" aria-labelledby="redact-text-title" hidden>
       <p id="redact-text-title" class="edit-props-title">Texto por cima da tarja</p>
       <textarea id="redact-text" class="text-input" rows="2" maxlength="500" spellcheck="true" aria-labelledby="redact-text-title" aria-describedby="redact-text-note"></textarea>
-      <p id="redact-text-note" class="field-note" role="status">O que está embaixo da tarja é apagado do PDF, e este texto vai no lugar, do maior tamanho que cabe nela. Para a letra ficar menor, deixe a tarja mais baixa.</p>
+      <p id="redact-text-note" class="field-note" role="status">Para a letra ficar menor, deixe a tarja mais baixa.</p>
       <div class="text-options">
         <label class="field">
           <span>Letra</span>

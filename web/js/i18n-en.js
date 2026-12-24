@@ -135,6 +135,10 @@ export default {
   'Ferramentas de edição': 'Editing tools',
   'Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.':
     'We can\'t guarantee yet that what you hide here is removed from the PDF. Until we fix this, don\'t share a PDF with hidden data.',
+  'Nas imagens, cubra com folga: deixe em volta do dado uma margem com três vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.':
+    'On images, cover generously: leave a margin around the data three times as tall as its letters. A redaction that is too tight may not hide everything.',
+  'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com três vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.':
+    'A redaction that is too tight over an image may not hide everything. Before sharing, check that there is a margin around the data three times as tall as its letters. If not, enlarge the redaction and create the PDF again. If the data is sensitive, do not share this PDF for now.',
   'Zoom da página': 'Page zoom',
   'Diminuir o zoom': 'Zoom out',
   'Diminuir o zoom (tecla −)': 'Zoom out (− key)',
@@ -306,6 +310,7 @@ export default {
   'As tarjas da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The redactions on page {n} were removed because the crop changed: mark them again.',
   'As edições da página {n} foram apagadas porque o recorte mudou: marque de novo.': 'The edits on page {n} were removed because the crop changed: make them again.',
   'Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.': 'Drag over what to hide. This page is from a PDF: with a redaction, it comes out as an image, and its text is no longer selectable.',
+  'Arraste sobre o que esconder.': 'Drag over what to hide.',
   'Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.': 'Drag over what to hide. What is under the redaction is erased from the PDF, not just covered.',
   'Página {page}: {n} tarja.': 'Page {page}: {n} redaction.',
   'Página {page}: {n} tarjas.': 'Page {page}: {n} redactions.',

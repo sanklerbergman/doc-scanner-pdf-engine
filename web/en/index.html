@@ -397,7 +397,7 @@
     </div>
     <!-- Aviso fixo do modo Editar (js/editor.js mostra e esconde): fica no alto, fora da dica, que troca a cada ação. -->
     <p id="edit-note" class="edit-note" hidden>We can't guarantee yet that what you hide here is removed from the PDF. Until we fix this, don't share a PDF with hidden data.</p>
-    <!-- O mesmo aviso no Tarjar, no Substituir e no Trocar texto, só em página de PDF (js/viewer.js). -->
+    <!-- O mesmo aviso no Tarjar, no Substituir e no Trocar texto; em foto e em Word com imagem, o texto é outro (js/pending-notes.js). -->
     <p id="redact-note" class="edit-note" hidden>We can't guarantee yet that what you hide here is removed from the PDF. Until we fix this, don't share a PDF with hidden data.</p>
     <!-- Moldura: as setas de anterior/próxima ficam nas laterais, como num leitor de PDF, e não rolam junto
          com a imagem ampliada. Também dá para usar as setas do teclado ou deslizar o dedo. -->
@@ -503,7 +503,7 @@
     <section id="redact-text-panel" class="text-panel" role="group" aria-labelledby="redact-text-title" hidden>
       <p id="redact-text-title" class="edit-props-title">Text on top of the redaction</p>
       <textarea id="redact-text" class="text-input" rows="2" maxlength="500" spellcheck="true" aria-labelledby="redact-text-title" aria-describedby="redact-text-note"></textarea>
-      <p id="redact-text-note" class="field-note" role="status">What is under the redaction is erased from the PDF, and this text goes in its place, as large as fits in it. For smaller letters, make the redaction shorter.</p>
+      <p id="redact-text-note" class="field-note" role="status">For smaller letters, make the redaction shorter.</p>
       <div class="text-options">
         <label class="field">
           <span>Font</span>

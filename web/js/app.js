@@ -24,7 +24,7 @@ import { segmented, setChoice, focusChoice, hidePasswords, setupPasswordToggles,
 import './all-pages-text.js'; // numeração, cabeçalho e rodapé (fase 2)
 import './watermark.js'; // marca d'água em todas as páginas (fase 3)
 import { forgetMedia, keepImages } from './edit-media.js';
-import { pendingNotes, coverNote } from './pending-notes.js';
+import { pendingNotes, coverNote, redactNote, hasImage } from './pending-notes.js';
 import { findCovered, measureSide, paintCovered, canCover, shownLetters, layoutLetters, keepWords, coveredLayout, paintItem, flattenEdits, textLeft } from './page-cover.js';
 import { requireDrawn } from './drawn-page.js';
 import './rubric.js'; // rubrica em todas as páginas (fase 4)
@@ -1224,7 +1224,7 @@ const viewer = setupViewer({
   renderPlain: (page) => (isPhoto(page) ? photoForRedaction(page) : renderProcessed(page, { redact: false })),
   redactHint: (page) => (page.kind === 'pdf'
     ? t('Arraste sobre o que esconder. Esta página é de um PDF: com tarja, ela sai como imagem, e o texto dela deixa de ser selecionável.')
-    : t('Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.')),
+    : hasImage(page) ? t('Arraste sobre o que esconder.') : t('Arraste sobre o que esconder. O que fica sob a tarja é apagado do PDF, não só coberto.')),
   async saveRedactions(page, list) {
     // Tarja marcada "Repetir em todas as páginas" (#37): cópia no mesmo lugar em cada outra página, sem repetir uma que
     // já esteja lá. As cópias são tarjas comuns, independentes: mudar uma não mexe nas outras.
@@ -1253,7 +1253,7 @@ const viewer = setupViewer({
     // Página de PDF com tarja e o OCR desligado: sai como imagem, sem texto. O aviso vai na lista e na tela cheia.
     const noText = pdfAsImage(page) && !els.ocr.checked ? noTextNote() : '';
     announce(`${list.length
-      ? page.kind === 'pdf' ? plural(list.length, 'Página {page}: {n} tarja.', 'Página {page}: {n} tarjas.', { page: index })
+      ? redactNote(page) ? plural(list.length, 'Página {page}: {n} tarja.', 'Página {page}: {n} tarjas.', { page: index })
         : plural(list.length, 'Página {page}: {n} tarja. O que está embaixo vai ser apagado do PDF.', 'Página {page}: {n} tarjas. O que está embaixo vai ser apagado do PDF.', { page: index })
       : t('Página {page}: sem tarjas.', { page: index })}${also}${noText ? ` ${noText}` : ''}`);
     return noText;
@@ -2131,8 +2131,8 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       pdfa && 'PDF/A-2b',
       useOcr && scanned.some((page) => page.ocr?.words.length) && t('Texto pesquisável'),
     ].filter(Boolean);
-    showResult(groups, signer, { checks, notes: [pending.hidden, asImage, kept, read, unsure, hadText] });
-    announce([ready, pending.hidden, locked, pending.spoken, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
+    showResult(groups, signer, { checks, notes: [pending.hidden, pending.tight, asImage, kept, read, unsure, hadText] });
+    announce([ready, pending.hidden, pending.tight, locked, pending.spoken, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
     ok = true;
   } catch (err) {
     if (cancelled || err instanceof Cancelled) {
@@ -3042,6 +3042,8 @@ function showFindings(list, missed) {
   findings = list;
   const pages = new Set(list.map(({ index }) => index)).size;
   els.findSummary.textContent = `${t('{data} em {pages}. Desmarque o que não precisa ser tarjado.', { data: plural(list.length, '{n} dado', '{n} dados'), pages: plural(pages, '{n} página', '{n} páginas') })}${missed}`;
+  const tight = list.find(({ page }) => hasImage(page))?.page;
+  if (tight) els.findSummary.textContent += ` ${redactNote(tight)}`;
   const byPage = new Map();
   list.forEach((found, i) => {
     if (!byPage.has(found.index)) byPage.set(found.index, []);
