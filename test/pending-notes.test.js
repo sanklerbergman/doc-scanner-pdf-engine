@@ -7,8 +7,8 @@ import dictionary from '../web/js/i18n-en.js';
 import { pendingNotes, coverNote, redactNote, unproven, unprovenEdits } from '../web/js/pending-notes.js';
 
 const NOTE = 'Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.';
-const TIGHT = 'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com três vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.';
-const OPENED = 'Nas imagens, cubra com folga: deixe em volta do dado uma margem com três vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.';
+const TIGHT = 'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com quatro vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.';
+const OPENED = 'Nas imagens, cubra com folga: deixe em volta do dado uma margem com quatro vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.';
 const RECT = { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 };
 const EDIT = { type: 'rect', ...RECT };
 
@@ -95,8 +95,8 @@ test('o aviso ao tapar: em página de PDF, que ela sai como imagem; em foto e Wo
 test('a tarja sobre imagem: o aviso ao abrir em foto e em Word com imagem; em PDF, só o dele; em Word sem imagem, nenhum', () => {
   const PDF = 'Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.';
   assert.deepEqual([photo(), picture(), { kind: 'document' }, word({ edits: [{ type: 'image', ...RECT }] }), word({ edits: [EDIT] }), word(), pdf(0)].map(redactNote), [OPENED, OPENED, OPENED, OPENED, '', '', PDF]);
-  assert.equal(dictionary[OPENED], 'On images, cover generously: leave a margin around the data three times as tall as its letters. A redaction that is too tight may not hide everything.');
-  assert.equal(dictionary[TIGHT], 'A redaction that is too tight over an image may not hide everything. Before sharing, check that there is a margin around the data three times as tall as its letters. If not, enlarge the redaction and create the PDF again. If the data is sensitive, do not share this PDF for now.');
+  assert.equal(dictionary[OPENED], 'On images, cover generously: leave a margin around the data four times as tall as its letters. A redaction that is too tight may not hide everything.');
+  assert.equal(dictionary[TIGHT], 'A redaction that is too tight over an image may not hide everything. Before sharing, check that there is a margin around the data four times as tall as its letters. If not, enlarge the redaction and create the PDF again. If the data is sensitive, do not share this PDF for now.');
 });
 
 test('o aviso à vista: no Editar, em toda página; no Tarjar, só em página de PDF', () => {

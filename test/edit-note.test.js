@@ -9,7 +9,7 @@ import { setupViewer } from '../web/js/viewer.js';
 import { installDom } from './helpers/dom.js';
 
 const read = (path) => readFileSync(new URL(`../web/${path}`, import.meta.url), 'utf8');
-const OPENED = 'Nas imagens, cubra com folga: deixe em volta do dado uma margem com três vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.';
+const OPENED = 'Nas imagens, cubra com folga: deixe em volta do dado uma margem com quatro vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.';
 const PDF = 'Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.';
 const noteOf = (html, id) => html.match(new RegExp(`<p id="${id}" class="edit-note" hidden>([^<]*)</p>`))?.[1];
 

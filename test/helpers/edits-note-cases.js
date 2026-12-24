@@ -13,9 +13,9 @@ const TEXTS = {
     spoken: 'Tarjas conferidas: não sobrou texto embaixo delas.',
     image: 'Esta página vai sair como imagem, e o texto dela deixa de ser selecionável.',
     noText: 'Esta página vai sair como imagem, sem texto. Para o texto continuar pesquisável, ligue o OCR nos ajustes.',
-    opened: 'Nas imagens, cubra com folga: deixe em volta do dado uma margem com três vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.',
+    opened: 'Nas imagens, cubra com folga: deixe em volta do dado uma margem com quatro vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.',
     applied: ['Página 1: 1 tarja.', /apagado do PDF/, /encontrado/],
-    tight: 'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com três vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.',
+    tight: 'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com quatro vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.',
     promise: /sob o que você tapou|O que você tapou sai do PDF/,
   },
   en: {
@@ -24,9 +24,9 @@ const TEXTS = {
     spoken: 'Redactions checked: no text is left under them.',
     image: 'This page will come out as an image, and its text will no longer be selectable.',
     noText: 'This page will come out as an image, without text. To keep the text searchable, turn on OCR in the settings.',
-    opened: 'On images, cover generously: leave a margin around the data three times as tall as its letters. A redaction that is too tight may not hide everything.',
+    opened: 'On images, cover generously: leave a margin around the data four times as tall as its letters. A redaction that is too tight may not hide everything.',
     applied: ['Page 1: 1 redaction.', /erased from the PDF/, /item found/],
-    tight: 'A redaction that is too tight over an image may not hide everything. Before sharing, check that there is a margin around the data three times as tall as its letters. If not, enlarge the redaction and create the PDF again. If the data is sensitive, do not share this PDF for now.',
+    tight: 'A redaction that is too tight over an image may not hide everything. Before sharing, check that there is a margin around the data four times as tall as its letters. If not, enlarge the redaction and create the PDF again. If the data is sensitive, do not share this PDF for now.',
     promise: /under what you covered|What you covered is removed/,
   },
 };

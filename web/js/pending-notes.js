@@ -7,8 +7,8 @@ import { t } from './i18n.js';
 export const unproven = (page) => page.kind === 'pdf';
 
 // Os textos da tarja sobre imagem, cada um num lugar só.
-const REDACT_IMAGE = () => t('Nas imagens, cubra com folga: deixe em volta do dado uma margem com três vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.');
-const REDACTED_IMAGE = () => t('Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com três vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.');
+const REDACT_IMAGE = () => t('Nas imagens, cubra com folga: deixe em volta do dado uma margem com quatro vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.');
+const REDACTED_IMAGE = () => t('Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com quatro vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.');
 
 /** Página em que a tarja pode ficar sobre uma imagem: a foto e a do Word que tem imagem, dela ou posta no Editar. */
 export const hasImage = (page) => page.kind === 'photo' || (page.kind === 'document'
