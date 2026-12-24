@@ -124,6 +124,9 @@ function fontOf(css) {
   return { size, font: loadFont(`${FILES[kind]}-${/bold/.test(css) ? 'Bold' : 'Regular'}`) };
 }
 
+/** neighbors: a imagem é reduzida pelos quatro pontos vizinhos de cada lugar, e não pela média da área. */
+export const reduction = { neighbors: false };
+
 const apply = (m, [x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 const times = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
   m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
@@ -323,6 +326,10 @@ class Context {
     const { width, height } = this.canvas;
     const [left, right] = [Math.min(...corners.map((c) => c[0])), Math.max(...corners.map((c) => c[0]))];
     const [top, bottom] = [Math.min(...corners.map((c) => c[1])), Math.max(...corners.map((c) => c[1]))];
+    if (reduction.neighbors && this.imageSmoothingEnabled) {
+      this.drawNeighbors(source, [sx, sy, sw, sh], m, [left, top, right, bottom]);
+      return;
+    }
     // Reduzindo, a média de vários pontos da origem.
     const n = this.imageSmoothingEnabled ? Math.min(8, Math.max(1, Math.round(1 / Math.sqrt(Math.abs(det))))) : 1;
     const from = source.data;
@@ -347,6 +354,31 @@ class Context {
           }
         }
         if (sum) this.blend((py * width + px) * 4, r / sum, g / sum, b / sum, (sum / (parts * 255)) * this.globalAlpha);
+      }
+    }
+  }
+
+  // Bilinear: a cor de cada ponto vem só dos quatro da origem em volta do centro dele.
+  drawNeighbors({ data, width: across }, [sx, sy, sw, sh], m, [left, top, right, bottom]) {
+    const { width, height } = this.canvas;
+    const det = m[0] * m[3] - m[1] * m[2];
+    const [lastX, lastY] = [Math.ceil(sx + sw) - 1, Math.ceil(sy + sh) - 1];
+    for (let py = Math.max(0, Math.floor(top)); py < Math.min(height, Math.ceil(bottom)); py++) {
+      for (let px = Math.max(0, Math.floor(left)); px < Math.min(width, Math.ceil(right)); px++) {
+        const [dx, dy] = [px + 0.5 - m[4], py + 0.5 - m[5]];
+        const [u, v] = [(m[3] * dx - m[2] * dy) / det, (m[0] * dy - m[1] * dx) / det];
+        if (u < 0 || v < 0 || u >= sw || v >= sh) continue;
+        const [x, y] = [sx + u - 0.5, sy + v - 0.5];
+        const [x0, y0] = [Math.floor(x), Math.floor(y)];
+        const color = [0, 0, 0, 0];
+        for (const [i, j, part] of [[0, 0, (x0 + 1 - x) * (y0 + 1 - y)], [1, 0, (x - x0) * (y0 + 1 - y)], [0, 1, (x0 + 1 - x) * (y - y0)], [1, 1, (x - x0) * (y - y0)]]) {
+          const q = (Math.min(lastY, Math.max(sy, y0 + j)) * across + Math.min(lastX, Math.max(sx, x0 + i))) * 4;
+          const a = data[q + 3] * part;
+          for (let k = 0; k < 3; k++) color[k] += data[q + k] * a;
+          color[3] += a;
+        }
+        const alpha = color[3];
+        if (alpha) this.blend((py * width + px) * 4, color[0] / alpha, color[1] / alpha, color[2] / alpha, (alpha / 255) * this.globalAlpha);
       }
     }
   }
