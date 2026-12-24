@@ -2,9 +2,10 @@
 // imagem única da foto e da página de PDF, a página do Word sem o que ficou embaixo, as palavras do OCR que valem e a
 // conferência do texto no PDF pronto. Sem DOM além do canvas.
 import { findCovered, hideCovered, layersOf, lettersOf, measureSide, paintCovered, paintLayer } from './covered.js';
-import { layoutChars, redactLayout, toRotatedRects, toUnrotated } from './redact.js';
+import { layoutChars, redactLayout, redactionColor, toRotatedRects, toUnrotated } from './redact.js';
 import { flateImage, flatePixels, imageCuts, imageRecord, pixelCuts, storeImage } from './edit-media.js';
 import { canvasToBlob } from './imaging.js';
+import { redrawImage } from './image-source.js';
 import { layoutBoxes } from './page-text.js';
 import { ocrText } from './ocr-layer.js';
 import { paintEdits } from './edits.js';
@@ -153,8 +154,8 @@ function imageUnit({ x0, y0, x1, y1, turn = 0 }, { width, height }) {
 }
 
 /**
- * As edições da página, com cada imagem que outra edição esconde em parte trocada pela versão sem esses pontos. As outras
- * continuam como estão.
+ * As edições da página, com cada imagem que outra edição ou uma tarja esconde em parte trocada pela versão sem esses
+ * pontos. As outras continuam como estão.
  * @param {object[]} edits
  * @param {Map<number, object>} under de findCovered (covered.js), pela posição da edição na lista
  * @param {(width: number, height: number) => HTMLCanvasElement} make
@@ -166,23 +167,28 @@ export async function hideImages(edits, under, make) {
     const record = imageRecord(edit.image);
     if (!record) throw new Error('A imagem da edição não está mais na memória');
     const { width, height, kind } = record;
-    const canvas = make(width, height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (kind === 'flate') {
-      const image = ctx.getImageData(0, 0, width, height);
-      image.data.set(await flatePixels(record));
-      ctx.putImageData(image, 0, 0);
-    } else {
-      const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
-      ctx.drawImage(bitmap, 0, 0, width, height);
-      bitmap.close();
-    }
-    hideCovered(ctx, cover, imageUnit(edit, record));
-    if (kind === 'jpeg') { // as partes sob as tarjas saem já aqui, como em cutImages
-      ctx.fillStyle = '#000';
-      for (const [x0, y0, x1, y1] of pixelCuts(imageCuts(edit, cover.bars), width, height)) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
-    }
-    const encoded = kind === 'flate' ? await flateImage(ctx.getImageData(0, 0, width, height).data, width, height)
+    const canvas = await redrawImage(record, {
+      make,
+      stored: async (ctx) => {
+        if (kind === 'flate') {
+          const image = ctx.getImageData(0, 0, width, height);
+          image.data.set(await flatePixels(record));
+          ctx.putImageData(image, 0, 0);
+          return;
+        }
+        const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
+        ctx.drawImage(bitmap, 0, 0, width, height);
+        bitmap.close();
+      },
+      paint: (ctx, again) => {
+        if (!again) hideCovered(ctx, cover, imageUnit(edit, ctx.canvas));
+        for (const bar of cover.bars) { // as partes sob as tarjas saem já aqui, na cor delas
+          ctx.fillStyle = redactionColor(bar);
+          for (const [x0, y0, x1, y1] of pixelCuts(imageCuts(edit, [bar]), ctx.canvas.width, ctx.canvas.height)) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+        }
+      },
+    });
+    const encoded = kind === 'flate' ? await flateImage(canvas.getContext('2d').getImageData(0, 0, width, height).data, width, height)
       : { kind, width, height, data: new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', jpegQuality(record.data))).arrayBuffer()) };
     const id = `hidden-${Math.random().toString(36).slice(2)}`;
     storeImage(id, { ...encoded, picture: canvas }); // prévia própria: a da original continua com ela quando esta sai da memória

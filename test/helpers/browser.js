@@ -67,7 +67,11 @@ class Context {
   translate(x, y) { this.transform([1, 0, 0, 1, x, y]); }
   scale(x, y) { this.transform([x, 0, 0, y, 0, 0]); }
   rotate(angle) { this.transform([Math.cos(angle), Math.sin(angle), -Math.sin(angle), Math.cos(angle), 0, 0].map((v) => Math.round(v))); }
-  getImageData() { return this.canvas.pixels(); }
+  getImageData(x, y, w, h) {
+    const { width, height, data } = this.canvas.pixels();
+    if (w !== 1 || h !== 1) return { width, height, data };
+    return { width: 1, height: 1, data: data.slice((y * width + x) * 4, (y * width + x) * 4 + 4) };
+  }
   fillRect(x, y, w, h) {
     const color = { '#fff': 255, '#ffffff': 255, '#000': 0, '#000000': 0 }[this.fillStyle];
     if (color === undefined || this.matrix.join() !== '1,0,0,1,0,0') throw new Error('fillRect fora do que o teste imita');

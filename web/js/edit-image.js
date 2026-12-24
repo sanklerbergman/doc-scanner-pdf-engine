@@ -8,6 +8,7 @@ import { registerTool } from './editor.js';
 import { boxAround, coversOf } from './edits.js';
 import { storeImage, imageRecord, flateImage, hasTransparency, imageCuts, cutKey, cutFlate, pixelCuts, underCover } from './edit-media.js';
 import { decodeFile, canvasToBlob } from './imaging.js';
+import { redrawImage } from './image-source.js';
 import { pageCovers, readJpegInfo } from './pdf.js';
 import { md5 } from './md5.js';
 import { t } from './i18n.js';
@@ -61,12 +62,15 @@ async function contentId(encoded) {
  * @returns {Promise<{id: string, width: number, height: number, reduced: boolean}>}
  */
 export async function prepareImage(file) {
-  const header = await readHeader(file);
+  // Uma cópia dos bytes: até gerar, o arquivo do aparelho pode mudar, sair do lugar ou perder o acesso.
+  const large = file.size > MAX_BYTES;
+  const copy = large ? file : new Blob([await file.arrayBuffer()], { type: file.type });
+  const header = await readHeader(copy);
   if (!header) throw new ImageError(t('Esse arquivo não é PNG nem JPEG. Escolha uma imagem PNG ou JPEG.'));
-  if (file.size > MAX_BYTES || header.width * header.height > MAX_PIXELS) throw tooBig();
+  if (large || header.width * header.height > MAX_PIXELS) throw tooBig();
   let image;
   try {
-    image = await decodeFile(file);
+    image = await decodeFile(copy);
   } catch {
     throw new ImageError(t('Não deu para abrir essa imagem: o arquivo pode estar corrompido. Tente outra, em PNG ou JPEG.'));
   }
@@ -95,7 +99,9 @@ export async function prepareImage(file) {
       encoded = { kind: 'jpeg', width, height, data: new Uint8Array(await blob.arrayBuffer()) };
     }
     const id = await contentId(encoded);
-    if (!imageRecord(id)) storeImage(id, { ...encoded, picture: previewOf(canvas) });
+    // A cópia fica para quando uma parte da imagem tiver de sair, menos se a imagem guardada já tem os mesmos pixels.
+    const same = encoded.kind === 'flate' && !reduced;
+    if (!imageRecord(id)) storeImage(id, { ...encoded, picture: previewOf(canvas), ...(same ? {} : { file: copy, lossy: header.type === 'jpeg' }) });
     return { id, width, height, reduced };
   } finally {
     canvas.width = canvas.height = 0;
@@ -116,21 +122,26 @@ function previewOf(canvas) {
 
 // ---------- Imagem sob as tarjas ----------
 
-// Versão da imagem com as partes cortadas pintadas de preto: o JPEG pelo canvas; o Flate direto nos canais.
+// Versão da imagem com as partes cortadas pintadas de preto: pelo canvas ou, no Flate que tem os pixels do arquivo, direto
+// nos canais.
 async function cutImage(record, cuts) {
-  if (record.kind === 'flate') return cutFlate(record, cuts);
-  const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
-  const canvas = document.createElement('canvas');
-  canvas.width = record.width;
-  canvas.height = record.height;
+  if (record.kind === 'flate' && !record.file) return cutFlate(record, cuts);
+  const canvas = await redrawImage(record, {
+    stored: async (ctx) => {
+      const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
+      ctx.drawImage(bitmap, 0, 0, record.width, record.height);
+      bitmap.close();
+    },
+    paint: (ctx) => {
+      ctx.fillStyle = '#000';
+      for (const [x0, y0, x1, y1] of pixelCuts(cuts, ctx.canvas.width, ctx.canvas.height)) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    },
+  });
+  const { width, height } = canvas;
   try {
-    const ctx = canvas.getContext('2d');
-    ctx.drawImage(bitmap, 0, 0, record.width, record.height);
-    bitmap.close();
-    ctx.fillStyle = '#000';
-    for (const [x0, y0, x1, y1] of pixelCuts(cuts, record.width, record.height)) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    if (record.kind === 'flate') return { ...await flateImage(canvas.getContext('2d').getImageData(0, 0, width, height).data, width, height), picture: record.picture };
     const blob = await canvasToBlob(canvas, 'image/jpeg', JPEG_QUALITY);
-    return { kind: 'jpeg', width: record.width, height: record.height, data: new Uint8Array(await blob.arrayBuffer()), picture: record.picture };
+    return { kind: 'jpeg', width, height, data: new Uint8Array(await blob.arrayBuffer()), picture: record.picture };
   } finally {
     canvas.width = canvas.height = 0;
   }

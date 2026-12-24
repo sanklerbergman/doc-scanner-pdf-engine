@@ -35,6 +35,8 @@ export async function openDocument(file) {
       if (!image) { failed.add(variantKey(item)); return false; }
       item.jpeg = image.jpeg;
       item.bitmap = image.bitmap;
+      item.drawn = image.drawn;
+      item.full = image.full;
       return true;
     });
   }
@@ -57,6 +59,8 @@ const variantKey = ({ image, crop }) => JSON.stringify([image, crop && [crop.l, 
 // Giro e espelhamento do Word (#63): entram depois da posição e do recorte, nos pixels. A caixa do item já é a da imagem
 // girada; a posição da foto se decide pela caixa sem giro (item.turn).
 // Cada variante só é feita se algum item usar, e os itens que a dividem levam o mesmo objeto (pdf.js junta por ele).
+// Para rewriteImage (app.js, #86): drawn, o jpeg foi feito aqui; full, só com o bitmap reduzido, desenha a imagem no
+// tamanho original.
 async function prepareImages(images, items) {
   const out = new Map();
   for (const [path, image] of images) {
@@ -75,9 +79,11 @@ async function prepareImages(images, items) {
         // O recorte vale na posição de antes do giro: com outra posição, as mesmas frações são outro pedaço.
         const key = crop ? `${orientation} ${placed} ${variantKey(item)}` : orientation;
         if (!variants.has(key)) {
-          variants.set(key, crop
+          const variant = crop
             ? await cropVariant(source, orientation, crop, placed).catch((err) => console.warn(`Imagem recortada ${path} ficou de fora:`, err.message))
-            : await makeVariant(source, orientation));
+            : await makeVariant(source, orientation);
+          if (variant?.reduced) variant.full = () => wholeVariant(image, orientation, crop, placed);
+          variants.set(key, variant);
         }
         if (variants.get(key)) out.set(item, variants.get(key));
       }
@@ -115,7 +121,7 @@ async function openImage({ bytes, type }) {
 
 // Imagem na posição pedida: os bytes para o PDF e o bitmap da prévia, sempre iguais um ao outro.
 async function makeVariant({ bitmap, jpeg, photo }, orientation) {
-  if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap };
+  if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap, drawn: !jpeg };
   const options = { orientation, quality: REDRAWN_QUALITY, preview: true, maxSide: photo ? Infinity : MAX_IMAGE_SIDE };
   try {
     return await drawJpeg(bitmap, options);
@@ -127,13 +133,9 @@ async function makeVariant({ bitmap, jpeg, photo }, orientation) {
 
 // Só o pedaço que aparece da imagem, com a sobra do recorte negativo em branco.
 // placed: a posição em que o recorte foi feito; orientation: a final, com o giro do Word.
-async function cropVariant({ bitmap, jpeg, unsure }, orientation, crop, placed) {
-  if (unsure || !placed) throw new Error('o arquivo não diz em que posição o recorte foi feito');
-  const region = cropRegion(bitmap, crop, placed);
-  if (!region) throw new Error('o recorte não deixa nenhum pixel');
-  const { x, y, w, h, frame } = region;
-  // Copia o pedaço 1:1 antes de qualquer redução: a suavização não alcança os pixels cortados.
-  const piece = await createImageBitmap(bitmap, x, y, w, h);
+async function cropVariant(source, orientation, crop, placed) {
+  const { bitmap, jpeg } = source;
+  const { piece, frame } = await cropPiece(source, crop, placed);
   try {
     const options = { orientation, frame, quality: REDRAWN_QUALITY, preview: true };
     // A sobra não faz a imagem passar do tamanho da original (ou do limite das convertidas).
@@ -149,8 +151,34 @@ async function cropVariant({ bitmap, jpeg, unsure }, orientation, crop, placed) 
   }
 }
 
+// O pedaço copiado 1:1, antes de qualquer redução: a suavização não alcança os pixels cortados.
+async function cropPiece({ bitmap, unsure }, crop, placed) {
+  if (unsure || !placed) throw new Error('o arquivo não diz em que posição o recorte foi feito');
+  const region = cropRegion(bitmap, crop, placed);
+  if (!region) throw new Error('o recorte não deixa nenhum pixel');
+  const { x, y, w, h, frame } = region;
+  return { piece: await createImageBitmap(bitmap, x, y, w, h), frame };
+}
+
+// A mesma imagem de makeVariant ou cropVariant, no tamanho original, num canvas. Aberta do arquivo só quando alguém pede:
+// guardar todas assim pesaria na memória.
+async function wholeVariant(image, orientation, crop, placed) {
+  const source = await openImage(image);
+  try {
+    if (!crop) return drawCanvas(source.bitmap, { orientation }).canvas;
+    const { piece, frame } = await cropPiece(source, crop, placed);
+    try {
+      return drawCanvas(piece, { orientation, frame }).canvas;
+    } finally {
+      piece.close();
+    }
+  } finally {
+    source.bitmap.close();
+  }
+}
+
 // frame: a área toda, com o bitmap em (left, top); sem ela, só o bitmap.
-async function drawJpeg(bitmap, { orientation = 1, maxSide = Infinity, quality, preview = false, frame = { left: 0, top: 0, width: bitmap.width, height: bitmap.height } }) {
+function drawCanvas(bitmap, { orientation = 1, maxSide = Infinity, frame = { left: 0, top: 0, width: bitmap.width, height: bitmap.height } }) {
   const scale = Math.min(1, maxSide / Math.max(frame.width, frame.height));
   const w = Math.max(1, Math.round(frame.width * scale));
   const h = Math.max(1, Math.round(frame.height * scale));
@@ -168,15 +196,20 @@ async function drawJpeg(bitmap, { orientation = 1, maxSide = Infinity, quality, 
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.setTransform(...matrix);
+  ctx.drawImage(bitmap, left, top, across, down);
+  return { canvas, reduced: scale < 1 };
+}
+
+async function drawJpeg(bitmap, { quality, preview = false, ...options }) {
+  const { canvas, reduced } = drawCanvas(bitmap, options);
   try {
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.setTransform(...matrix);
-    ctx.drawImage(bitmap, left, top, across, down);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
     if (!blob) throw new Error('falha ao converter');
-    return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null };
+    return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null, drawn: true, reduced };
   } finally {
     canvas.width = canvas.height = 0;
   }

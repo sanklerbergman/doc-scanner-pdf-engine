@@ -1,4 +1,4 @@
-import { buildPdf, layoutPage, redactedEdits } from './pdf.js';
+import { buildPdf, layoutPage, readJpegInfo, redactedEdits } from './pdf.js';
 import { FILTERS, decodeFile, detectQuad, renderPage, renderPageAsync, canvasToBlob } from './imaging.js';
 import { setupViewer } from './viewer.js';
 import { quadSize, unskewRect } from './geometry.js';
@@ -1729,7 +1729,8 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   // que têm algo escondido (pdf-view.js). Vêm antes do OCR: ele precisa ler essas também.
   let drawnIn;
   const swapped = new Map(); // o que foi tapado (Cover) → as edições, com as imagens que outra esconde já sem essa parte
-  const editsIn = (g, p) => swapped.get(covers?.[g][p]) ?? [...(list[groups[g][p]].edits ?? []), ...extras[g][p]];
+  const copied = new Map(); // `${g} ${p}` → as edições de uma página de PDF que só perde pontos das imagens do Editar
+  const editsIn = (g, p) => copied.get(`${g} ${p}`) ?? swapped.get(covers?.[g][p]) ?? [...(list[groups[g][p]].edits ?? []), ...extras[g][p]];
   try {
     if (!append) {
       await cleanPdfImages(list);
@@ -1739,8 +1740,12 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     covers = append ? groups.map((group) => group.map(() => null)) : await coversIn(groups, list, extras, editsIn);
     for (const [g, p] of covers.flatMap((each, i) => each.map((_, k) => [i, k]))) {
       const cover = covers[g][p];
-      if (!cover?.under.size || swapped.has(cover)) continue;
-      swapped.set(cover, await hideImages(editsIn(g, p), cover.under, newCanvas));
+      if (cover?.under.size && !swapped.has(cover)) swapped.set(cover, await hideImages(editsIn(g, p), cover.under, newCanvas));
+      // A página de PDF embaixo não muda: ela é copiada como as outras, com as edições já trocadas.
+      if (cover?.quiet && list[groups[g][p]].kind === 'pdf') {
+        copied.set(`${g} ${p}`, editsIn(g, p));
+        covers[g][p] = null;
+      }
     }
     drawnIn = await pagesDrawnIn(groups, list, covers);
   } catch (err) {
@@ -2372,26 +2377,48 @@ async function redactDocumentPage(page, { cover = null, edits = [], rewritten = 
   return { ...built, items: said, edits: flat ? flat.edits : edits, covered: true };
 }
 
-// Uma imagem do Word sem o que as tarjas e as edições escondem. Se o aparelho não a desenha inteira (grande demais para o
-// canvas dele), nada sai.
+// Uma imagem do Word sem o que as tarjas e as edições escondem, feita da original, no tamanho e na qualidade da que já iria
+// para o PDF (#86). Se o aparelho não a desenha inteira (grande demais para o canvas dele), nada sai.
 async function rewriteImage(page, item, areas, cover) {
-  const canvas = document.createElement('canvas');
+  let canvas = document.createElement('canvas');
   try {
-    const bitmap = await createImageBitmap(new Blob([item.jpeg], { type: 'image/jpeg' }), { imageOrientation: 'none' });
-    const { width, height } = cover ? hideSize(bitmap, item, cover) : bitmap;
-    const grow = Math.max(width / bitmap.width, height / bitmap.height);
+    const source = item.full ? await item.full() : item.bitmap;
+    const own = readJpegInfo(item.jpeg);
+    const { width, height } = cover ? hideSize(source, item, cover) : source;
+    const size = cover ? hideSize(own, item, cover) : own;
+    const grown = size.width !== own.width || size.height !== own.height;
+    const grow = Math.max(width / own.width, height / own.height);
     canvas.width = width;
     canvas.height = height;
-    const ctx = canvas.getContext('2d');
+    let ctx = canvas.getContext('2d');
+    if (item.drawn && !item.full) { // a transparência do PNG vira branco, como na conversão
+      const dot = newCanvas(1, 1); // o fundo esconderia da conferência de baixo o canvas que não desenha
+      dot.getContext('2d').fillRect(0, 0, 1, 1);
+      ctx.drawImage(dot, width - 1, height - 1);
+      if (ctx.getImageData(width - 1, height - 1, 1, 1).data[3] !== 255) throw new Error('O canvas não desenhou a imagem');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, width, height);
+    }
     ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
+    ctx.drawImage(source, 0, 0, width, height);
+    if (item.full) source.width = source.height = 0;
     for (const [x, y] of [[0, 0], [width - 1, height - 1], [width >> 1, height >> 1]]) {
       if (ctx.getImageData(x, y, 1, 1).data[3] !== 255) throw new Error('O canvas não desenhou a imagem');
     }
     if (cover) paintItem(ctx, item, page, cover, grow);
     paintRedactions(ctx, areas, width, height);
-    return new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', cover && grow === 1 && !areas.length ? jpegQuality(item.jpeg) : 0.92)).arrayBuffer());
+    if (width !== size.width || height !== size.height) {
+      const full = canvas;
+      canvas = document.createElement('canvas');
+      canvas.width = size.width;
+      canvas.height = size.height;
+      ctx = canvas.getContext('2d');
+      ctx.drawImage(full, 0, 0, size.width, size.height);
+      full.width = full.height = 0;
+      paintRedactions(ctx, areas, size.width, size.height); // a borda das tarjas, sem suavizar
+    }
+    const quality = !grown && (item.drawn || (cover && !areas.length)) ? jpegQuality(item.jpeg) : 0.92;
+    return new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality)).arrayBuffer());
   } catch (err) {
     console.error(err);
     throw redactionError(t('Não deu para apagar uma parte de uma imagem da página {n}: o PDF não foi gerado. Diminua essa imagem no Word e tente de novo.', { n: state.pages.indexOf(page) + 1 }));
@@ -2537,7 +2564,10 @@ async function measureAllPages(run) {
     if (page.sheet?.key === key) continue;
     let covered = false;
     try {
-      for (const edits of lists.values()) covered ||= !!await measureCover(page, [...(page.edits ?? []), ...edits], { keep: false, pause });
+      for (const edits of lists.values()) {
+        const cover = await measureCover(page, [...(page.edits ?? []), ...edits], { keep: false, pause });
+        covered ||= !!cover && !cover.quiet; // quiet: a página é copiada (generate)
+      }
       await pause();
     } catch (err) {
       if (stopped()) return;

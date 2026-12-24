@@ -17,6 +17,7 @@ const APP_FILES = [
   './js/viewer.js',
   './js/pending-notes.js',
   './js/drawn-page.js',
+  './js/image-source.js',
   './js/page-zoom.js',
   './js/replace-text.js',
   './js/camera.js',

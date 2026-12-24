@@ -26,6 +26,8 @@ const encoder = new TextEncoder();
  * @property {boolean} [gray] cores em cinza (um canal só), no Flate
  * @property {Uint8Array} [mask] a transparência (/SMask), em cinza, comprimida como as cores
  * @property {CanvasImageSource} [picture] a imagem para a prévia, reduzida (canvas)
+ * @property {Blob} [file] cópia do arquivo escolhido, quando data não tem os mesmos pixels que ele (image-source.js)
+ * @property {boolean} [lossy] file é JPEG: se o aparelho não o desenha inteiro, serve a imagem guardada
  */
 
 /** @type {Map<string, ImageRecord>} */

@@ -257,7 +257,7 @@ for (const [name, grain] of [['1 pixel', 1], ['12 pixels', 12]]) {
 // ---------- Edição translúcida sem ponto à vista na imagem ----------
 const twoTones = (a, b) => picture(320, 240, (u) => (u < 0.5 ? a : b));
 for (const [name, layers] of [['uma edição translúcida', [0.7]], ['duas translúcidas que juntas escondem', [0.5, 0.5]]]) {
-  test(`Word: imagem toda sob ${name}: uma cor só, a média`, async () => {
+  test(`Word: imagem toda sob ${name}: uma cor só`, async () => {
     const page = await open('word', 1, wordFile(twoTones([40, 50, 60], [60, 70, 80])));
     const list = [];
     for (const alpha of layers) list.push(await plate(alpha, on(page, [-0.05, -0.05, 1.05, 1.05]), [255, 255, 255]));
@@ -266,7 +266,7 @@ for (const [name, layers] of [['uma edição translúcida', [0.7]], ['duas trans
     const colors = new Set();
     for (let q = 0; q < image.data.length; q += 4) colors.add(image.data.subarray(q, q + 3).join());
     assert.equal(colors.size, 1, [...colors].slice(0, 4).join(' | '));
-    assert.ok(near(at(image, 0.5, 0.5), [50, 60, 70]), `${at(image, 0.5, 0.5)}`);
+    assert.deepEqual(at(image, 0.5, 0.5), [255, 255, 255]);
   });
 }
 test('Foto: toda sob uma edição translúcida, com conteúdo reconhecido: uma cor só embaixo dela', async () => {
@@ -277,9 +277,9 @@ test('Foto: toda sob uma edição translúcida, com conteúdo reconhecido: uma c
   const image = biggest(await contents(await generate({ '#margin': 'none' })));
   const colors = new Set();
   for (let y = 0.05; y < 1; y += 0.05) for (let x = 0.05; x < 1; x += 0.05) colors.add(at(image, x, y).join());
-  assert.equal(colors.size, 1, [...colors].slice(0, 4).join(' | '));
+  assert.deepEqual([...colors], ['255,255,255']);
 });
-test('Word: imagem toda sob uma edição opaca: branca, sem nada dela, nem a média', async () => {
+test('Word: imagem toda sob uma edição opaca: branca, sem nada dela', async () => {
   const page = await open('word', 1, wordFile(twoTones([40, 50, 60], [60, 70, 80])));
   await deps.saveEdits(page, [opaque(...on(page, [-0.05, -0.05, 1.05, 1.05]))]);
   const [image] = await count();

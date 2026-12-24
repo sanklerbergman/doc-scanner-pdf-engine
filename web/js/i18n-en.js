@@ -382,6 +382,7 @@ export default {
   'Não deu para carregar as fontes do PDF/A. Confira a conexão e tente de novo.': 'Couldn\'t load the PDF/A fonts. Check your connection and try again.',
   'Não deu para ler a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.': 'Couldn\'t read page {n} (from the PDF {name}) to recognize its text. Check your connection and try again.',
   'Não deu para desenhar a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.': 'Couldn\'t draw page {n} (from the PDF {name}) to recognize its text. Check your connection and try again.',
+  'Não deu para apagar uma parte de uma imagem posta no Editar: o PDF não foi gerado. Ponha uma imagem menor e tente de novo.': 'Couldn\'t erase part of an image added in Edit: the PDF was not created. Use a smaller image and try again.',
   'Não deu para apagar uma parte de uma imagem da página {n}: o PDF não foi gerado. Diminua essa imagem no Word e tente de novo.': 'Couldn\'t erase part of an image on page {n}: the PDF was not created. Make that image smaller in Word and try again.',
   'Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}) to redact it: the PDF was not created.',
   'Não deu para desenhar a página {n} (do PDF {name}), que só pode sair como imagem: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}), which can only go out as an image: the PDF was not created.',
