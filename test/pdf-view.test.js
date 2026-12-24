@@ -185,7 +185,10 @@ test('folha dividida em duas páginas com o mesmo conteúdo: cada metade sozinha
   // O mesmo, com a folha num bloco.
   const doc = await book([['/B Do', '/XObject << /B 5 0 R >>'], ['q 1 0 0 1 -300 0 cm /B Do Q', '/XObject << /B 5 0 R >>', '/CropBox [0 0 300 800]']],
     { 5: block('BT /F1 14 Tf 50 100 Td (ESQUERDA) Tj ET', '/BBox [0 0 600 800] /Resources << /Font << /F1 9 0 R >> >>') });
-  assert.deepEqual((await output(doc, [1])).drawn, [1]);
+  // Nesta página o bloco está inteiro fora da área visível: sai dela, e o resto vai copiado (#59).
+  const file = await output(doc, [1]);
+  assert.deepEqual(file.drawn, []);
+  assert.doesNotMatch(file.text, /ESQUERDA/);
 });
 
 test('o mesmo conteúdo com um ExtGState que o esconde numa das páginas: ela sai como imagem', async () => {

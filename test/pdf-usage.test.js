@@ -257,8 +257,8 @@ const NESTED = {
       10: { data: '9 0 d0 %SOBRA-letra', deflate: true },
     },
   },
-  'cor, degradê e marcação': {
-    resources: '<< /ColorSpace << /C1 [/Indexed /C2 1 5 0 R] /C2 [/ICCBased 6 0 R] /C3 [/Indexed /DeviceGray 1 7 0 R] >> /Shading << /S1 << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function 8 0 R >> /S2 << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function 9 0 R >> >> /Properties << /M1 << /Rotulo (USADO-marca) >> /M2 << /Rotulo (SOBRA-marca) >> >> >>',
+  'cor e degradê': {
+    resources: '<< /ColorSpace << /C1 [/Indexed /C2 1 5 0 R] /C2 [/ICCBased 6 0 R] /C3 [/Indexed /DeviceGray 1 7 0 R] >> /Shading << /S1 << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function 8 0 R >> /S2 << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 1 1] /Function 9 0 R >> >> /Properties << /M1 << /Rotulo (SOBRA-marca) >> >> >>',
     content: '/Span /M1 BDC /C1 cs 0 sc 0 0 9 9 re f /S1 sh EMC',
     objects: {
       5: { data: 'USADO-' }, 6: { dict: '/N 3 /Alternate /DeviceRGB', data: 'USADO-perfil', deflate: true }, 7: { data: 'SOBRA-paleta' },

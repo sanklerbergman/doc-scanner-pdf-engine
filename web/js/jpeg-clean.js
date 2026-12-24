@@ -154,7 +154,7 @@ function placeProfile(profile, out) {
 // Conferidos símbolo por símbolo, sem montar a imagem: é o único jeito de saber onde os dados acabam de verdade, e
 // de perceber algo escrito entre o último bloco e o marcador seguinte.
 
-function readFrame(data, progressive) {
+export function readFrame(data, progressive) {
   const count = data[5];
   if (data.length !== 6 + 3 * count || !count || count > 4) fail('cabeçalho de imagem inválido');
   const height = (data[1] << 8) | data[2];
@@ -183,7 +183,7 @@ function readFrame(data, progressive) {
 }
 
 // Tabela de Huffman pronta para consulta: 16 bits à frente → (tamanho do código << 8) | símbolo.
-function readHuffman(data, tables) {
+export function readHuffman(data, tables) {
   let k = 0;
   while (k < data.length) {
     const slot = data[k];
@@ -205,7 +205,7 @@ function readHuffman(data, tables) {
   if (!k) fail('tabela de Huffman vazia');
 }
 
-function readScan(data, { progressive, components }, tables) {
+export function readScan(data, { progressive, components }, tables) {
   const count = data[0];
   if (!count || count > 4 || data.length !== 4 + 2 * count) fail('cabeçalho de scan inválido');
   const [first, last, approx] = data.subarray(1 + 2 * count);
@@ -227,7 +227,7 @@ function readScan(data, { progressive, components }, tables) {
 }
 
 // Divide os dados comprimidos nos marcadores RST, sem os bytes de preenchimento, até o próximo marcador.
-function splitScan(bytes, start, interval) {
+export function splitScan(bytes, start, interval) {
   const parts = [];
   let from = start;
   let i = start;

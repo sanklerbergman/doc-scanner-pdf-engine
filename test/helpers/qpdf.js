@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
-import { openPdf, unusedObjects } from '../../web/js/pdf-usage.js';
+import { openPdf, unusedObjects, OWN_LIMITS } from '../../web/js/pdf-usage.js';
 import { buildPdf as build } from '../../web/js/pdf.js';
 
 const QPDF = process.env.QPDF || 'qpdf';
@@ -20,7 +20,7 @@ let available;
 const built = [];
 after(async () => {
   for (const { bytes, stack } of built) {
-    const left = unusedObjects(await openPdf(bytes));
+    const left = unusedObjects(await openPdf(bytes, OWN_LIMITS));
     if (left.length) throw new Error(`O PDF gerado tem o que nenhuma página usa: ${left.join(', ')}\n${stack}`);
   }
 });

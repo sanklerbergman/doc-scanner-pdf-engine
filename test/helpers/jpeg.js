@@ -192,16 +192,16 @@ export async function pdfImages(bytes, password) {
     const { fnArray, argsArray } = await page.getOperatorList();
     const images = [];
     let matrix = null;
-    fnArray.forEach((fn, i) => {
+    for (const [i, fn] of fnArray.entries()) {
       if (fn === lib.OPS.transform) matrix = [...argsArray[i]];
-      if (fn !== lib.OPS.paintImageXObject) return;
+      if (fn !== lib.OPS.paintImageXObject) continue;
       const name = argsArray[i][0];
-      const image = (name.startsWith('g_') ? page.commonObjs : page.objs).get(name);
+      const image = await new Promise((resolve) => { (name.startsWith('g_') ? page.commonObjs : page.objs).get(name, resolve); });
       const step = image.data.length / (image.width * image.height);
       const data = new Uint8ClampedArray(image.width * image.height * 4).fill(255);
       for (let p = 0; p < image.width * image.height; p++) for (let c = 0; c < 3; c++) data[p * 4 + c] = image.data[p * step + c];
       images.push({ width: image.width, height: image.height, data, matrix });
-    });
+    }
     pages.push(images);
   }
   await task.destroy();

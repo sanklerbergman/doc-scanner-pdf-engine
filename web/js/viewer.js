@@ -65,7 +65,7 @@ const TAP = 6; // px da tela: menos que isso, no canto do recorte, é um toque (
  * @param {(page) => string} deps.redactHint texto de ajuda das tarjas para a página
  * @param {(page, list: object[]) => Promise<string | void>} deps.saveRedactions grava as tarjas e atualiza a miniatura;
  *   devolve um aviso para a tela cheia (a página de PDF que vai sair como imagem, sem o OCR)
- * @param {(page, options: {signal: AbortSignal, progress: (message: string) => void}) => Promise<string>} deps.copyText
+ * @param {(page, options: {signal: AbortSignal, progress: (message: string) => void, note?: (message: string) => void}) => Promise<string>} deps.copyText
  *   texto da página, sem o que está sob as tarjas (o OCR roda na hora se precisar; signal cancela)
  * @param {(page) => boolean} deps.canCopy false enquanto o app gera o PDF
  * @param {(page) => Promise<{blob: Blob, width: number, height: number, redactions: object[]}>} deps.editBase a
@@ -177,6 +177,7 @@ export function setupViewer({
   function nextToken() {
     copying?.abort();
     copying = null;
+    hint.classList.remove('tall');
     stopReplacing();
     return ++token;
   }
@@ -1265,9 +1266,11 @@ export function setupViewer({
     const say = (message) => {
       if (mine === token) hint.textContent = message;
     };
+    hint.classList.add('tall'); // já, e não com o aviso: a foto não pode mudar de tamanho depois
     say(t('Copiando o texto…'));
     // Tudo dentro do toque: o pedido do texto começa e a escrita na área de transferência já fica esperando por ele.
-    const text = copyText(target, { signal: job.signal, progress: say });
+    let note = '';
+    const text = copyText(target, { signal: job.signal, progress: say, note: (message) => { note = ` ${message}`; } });
     let blocked = false;
     try {
       await writeClipboard(text);
@@ -1289,9 +1292,9 @@ export function setupViewer({
     }
     const count = wordCount(result.value);
     const words = plural(count, '{n} palavra', '{n} palavras');
-    hint.textContent = target.redactions?.length
+    hint.textContent = (target.redactions?.length
       ? t('Texto copiado ({words}), sem o que está sob as tarjas. Ele não sai do aparelho.', { words })
-      : t('Texto copiado ({words}). Ele não sai do aparelho.', { words });
+      : t('Texto copiado ({words}). Ele não sai do aparelho.', { words })) + note;
   });
 
   // ---------- Anterior / próxima ----------

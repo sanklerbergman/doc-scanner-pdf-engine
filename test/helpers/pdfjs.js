@@ -15,6 +15,8 @@ class Matrix {
     Object.assign(this, { a: d / det, b: -b / det, c: -c / det, d: a / det, e: (c * f - d * e) / det, f: (b * e - a * f) / det });
     return this;
   }
+  scale(x, y = x) { return new Matrix([this.a * x, this.b * x, this.c * y, this.d * y, this.e, this.f]); }
+  translate(x, y) { return new Matrix([this.a, this.b, this.c, this.d, this.e + this.a * x + this.c * y, this.f + this.b * x + this.d * y]); }
 }
 
 // E do contexto 2D, por cima do canvas em software.
@@ -27,6 +29,11 @@ function extendContext() {
     setTransform(...m) { setTransform.apply(this, typeof m[0] === 'object' ? [m[0].a, m[0].b, m[0].c, m[0].d, m[0].e, m[0].f] : m.length ? m : [1, 0, 0, 1, 0, 0]); },
     resetTransform() { this.setTransform(); },
     createImageData: (width, height) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
+    // Um padrão repetido vira a cor do ponto do meio dele.
+    createPattern: ({ width, height, data }) => {
+      const at = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
+      return Object.assign(new String(`rgb(${data.slice(at, at + 3).join()})`), { setTransform() {} });
+    },
     clip() {}, rect() {}, setLineDash() {}, getLineDash: () => [],
   });
 }

@@ -12,6 +12,7 @@ import { PdfDict, PdfRef, PdfStream, Parser, isName, copyPages } from './pdf-rea
 import { Unreadable, decodeContent, contentNames, readContent, pageContents, current, sameBytes } from './pdf-usage.js';
 import * as usage from './pdf-usage.js';
 import * as append from './pdf-append.js';
+import { decryptedFile } from './pdf-plain.js';
 import { buildPdf } from './pdf.js';
 
 // A aba aberta antes da atualização pode ter estes dois módulos na versão anterior, sem estes nomes: aí nada é tirado, e a
@@ -199,7 +200,8 @@ async function withoutCalls(doc, index) {
     }
     return content.names;
   };
-  const { queue, form, use, step, startPage } = walker(doc, { role() {}, use() {}, failed() {} });
+  // Todas as letras das fontes Type3: a fonte pode ser escolhida fora do bloco que escreve com ela.
+  const { queue, form, use, step, startPage } = walker(doc, { role() {}, use() {}, failed() {}, allLetters: true });
   startPage(page.attrs.Resources);
   const own = pageContents(doc, index);
   if (own.length) use(await read(own, page.attrs.Resources), page.attrs.Resources);
@@ -212,7 +214,7 @@ async function withoutCalls(doc, index) {
     nodes.add(node);
     reach(node.get('Resources'));
   }
-  for (const { dict } of pageContents(Object.create(doc, { layers: { value: null } }), index)) {
+  for (const { dict } of pageContents(Object.create(doc, { layers: { value: null }, clean: { value: null } }), index)) {
     if (!dict.has('Resources')) continue;
     reach(dict.get('Resources'));
     if (own.length) use(await read(own, dict.get('Resources')), dict.get('Resources'));
@@ -310,25 +312,32 @@ function appended(doc, changed) {
  * @param {object} doc documento do pdf-reader
  * @param {number} index página, a partir de 0
  * @param {boolean} copied o app desenha a página a partir de uma cópia que ele monta (PDF com senha ou campos com valor), e
- *   não do arquivo aberto
+ *   não do arquivo aberto. A página em dúvida nas camadas nunca é copiada
  * @returns {Promise<{bytes: Uint8Array, index: number} | null>} null: nada a tirar com certeza
  */
 export async function withoutAbsent(doc, index, copied) {
   if (!walker || !annotationForms || !write) return null;
   try {
     if (!copied) {
-      const plain = Object.create(doc, { layers: { value: null } }); // o PDF.js cuida sozinho das camadas ocultas
+      // O arquivo como ele é: o PDF.js cuida sozinho das camadas ocultas e do que está fora da área visível.
+      const plain = Object.create(doc, { layers: { value: null }, clean: { value: null } });
       const changed = await withoutCalls(plain, index);
-      const bytes = changed.size ? appended(plain, changed) : null;
-      return bytes && { bytes, index };
+      if (!changed.size) return null;
+      // Com senha, não dá para acrescentar no arquivo cifrado: vai o decifrado, com os conteúdos trocados.
+      if (doc.security && doc.repaired) return null;
+      const bytes = doc.security ? decryptedFile(plain, index, changed) : appended(plain, changed);
+      return bytes && { bytes, index: doc.security ? 0 : index };
     }
-    const changed = await withoutCalls(doc, index);
+    // Sem o que o pdf-trim.js refez: é só um desenho, e a área visível corta o resto. Assim, os conteúdos são os das camadas.
+    const drawn = Object.create(doc, { clean: { value: null } });
+    const changed = await withoutCalls(drawn, index);
     if (!changed.size) return null;
     const { layers } = doc;
     const contents = new Map(layers?.contents);
     if (contents.has(index)) contents.set(index, changed.get(contents.get(index)) ?? contents.get(index));
     const streams = new Map([...layers?.streams ?? [], ...changed]);
-    const view = Object.create(doc, { layers: { value: { isHidden: (oc) => !!layers?.isHidden(oc), contents, streams } } });
+    // A página em dúvida nas camadas (doubt) continua sem cópia.
+    const view = Object.create(drawn, { layers: { value: { isHidden: (oc) => !!layers?.isHidden(oc), doubt: layers?.doubt ?? new Map(), contents, streams } } });
     const copy = copyPages(view, [index], { fill: doc.form?.fill([index]), whole: true });
     return { bytes: buildPdf([{ copy: { source: copy, page: copy.pages.get(index) } }]), index: 0 };
   } catch (err) {

@@ -776,6 +776,11 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
 .viewer-stage.zoomed .viewer-image { flex: none; margin: auto; max-width: none; max-height: none; height: auto; cursor: zoom-out; touch-action: auto; }
 /* Altura fixa (duas linhas): trocar o texto não pode mexer no tamanho da foto no meio de um arrasto. */
 .viewer-hint { margin: 0; padding: 8px 16px 0; height: 3.8em; overflow: hidden; text-align: center; font-size: 0.875rem; color: var(--muted); background: var(--surface); border-top: 1px solid var(--border); }
+/* No celular, os avisos do "Copiar texto" passam de duas linhas. A altura maior, também fixa, entra ao tocar no botão e fica
+   até trocar de tela (js/viewer.js): quando o aviso chega, no meio de um arrasto ou não, a foto não muda de tamanho. */
+@media (max-width: 599px) and (min-height: 481px) {
+  .viewer-hint.tall { height: 7em; }
+}
 .viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 8px 12px 14px; background: var(--surface); }
 .viewer-actions .btn { flex: 1 1 140px; max-width: 260px; }
 

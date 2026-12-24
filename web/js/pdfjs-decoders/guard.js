@@ -18,10 +18,14 @@ export function guarded(load, sizes, limit, unread = () => false) {
       console.warn(`#getJsModule: ${err}`); // como o PDF.js avisa quando o arquivo não vem: o app troca o worker (pdf-render.js)
       throw err;
     });
-    let decoder = await file.default(options);
+    // Cada um com um objeto de opções só dele: o Emscripten monta o decodificador dentro do objeto que recebe, e dois no
+    // mesmo objeto trocam de memória um com o outro.
+    const create = () => file.default({ ...options });
+    let decoder = await create();
     let input;
-    // A memória do decodificador só cresce, e depois de uma falha no meio não serve mais: a próxima imagem usa um novo.
-    const renew = async () => { decoder = await file.default(options); };
+    // A memória do decodificador só cresce, e depois de uma falha no meio não serve mais: a próxima imagem usa um novo. A
+    // troca espera quem pediu esta terminar: quem usa decodifica e solta a memória (_malloc, _free) sem esperar nada no meio.
+    const renew = async () => { decoder = await create(); };
     return new Proxy({}, {
       get(_, name) {
         if (name === 'then') return undefined;

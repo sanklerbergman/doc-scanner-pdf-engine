@@ -57,6 +57,8 @@ export function pendingNotes(list, groups, covered = false, extras = []) {
     tight: tight ? REDACTED_IMAGE() : '',
     seal: doubt || tight ? '' : redacted ? t('Tarjas conferidas: nada sob elas') : '',
     spoken: doubt || tight ? '' : redacted ? t('Tarjas conferidas: não sobrou texto embaixo delas.') : '',
-    metadata: !doubt, // sai com a correção do PDF de origem
+    // As imagens das páginas de PDF são limpas ao gerar (pdf-images.js); as do Word, ao abrir. Um PDF aberto pela versão
+    // anterior do app, numa aba que ficou aberta, não passou pela limpeza.
+    metadata: used.every((page) => !unproven(page) || !!page.doc?.clean),
   };
 }

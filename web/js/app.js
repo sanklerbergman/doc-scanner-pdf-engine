@@ -1716,7 +1716,10 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   let drawnIn;
   const editsIn = (g, p) => [...(list[groups[g][p]].edits ?? []), ...extras[g][p]];
   try {
-    if (!append) for (const page of list) await updateCover(page);
+    if (!append) {
+      await cleanPdfImages(list);
+      for (const page of list) await updateCover(page);
+    }
     extras = allPagesEdits(groups, list);
     covers = append ? groups.map((group) => group.map(() => null)) : await coversIn(groups, list, extras, editsIn);
     drawnIn = await pagesDrawnIn(groups, list, covers);
@@ -2117,6 +2120,10 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         : t('A página {pages}, de PDF, saiu como imagem: o texto dela não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }))
       : (useOcr ? t('As páginas {pages}, de PDF, saíram como imagem: o texto vem do OCR.', { pages: pagesText })
         : t('As páginas {pages}, de PDF, saíram como imagem: o texto delas não fica selecionável. Para ele continuar pesquisável, ligue "Texto pesquisável (OCR)" nos ajustes e gere de novo.', { pages: pagesText }));
+    // Texto que não aparece na tela (#59): fica nas páginas copiadas, e a pessoa precisa saber.
+    const unseen = !append && groups.some((group, g) => group.some((i, p) => list[i].kind === 'pdf' && !pdfAsImage(list[i]) && !covers[g][p]
+      && !drawnIn[g].has(i) && list[i].doc.clean?.hiddenText.has(list[i].index)));
+    const hiddenText = unseen ? t('Este PDF tem texto que não aparece na tela, comum em documento escaneado com OCR. Ele continua no arquivo novo.') : '';
     // O que o app ainda não garante (#54): a nota, e os carimbos que ficam de fora.
     const pending = pendingNotes(list, groups, covers.some((each) => each.some(Boolean)), extras);
     // O cartão mostra o que foi conferido de verdade, como carimbo, e os avisos; o leitor de tela ouve tudo uma vez só,
@@ -2131,8 +2138,8 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       pdfa && 'PDF/A-2b',
       useOcr && scanned.some((page) => page.ocr?.words.length) && t('Texto pesquisável'),
     ].filter(Boolean);
-    showResult(groups, signer, { checks, notes: [pending.hidden, pending.tight, asImage, kept, read, unsure, hadText] });
-    announce([ready, pending.hidden, pending.tight, locked, pending.spoken, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
+    showResult(groups, signer, { checks, notes: [pending.hidden, pending.tight, hiddenText, asImage, kept, read, unsure, hadText] });
+    announce([ready, pending.hidden, pending.tight, locked, pending.spoken, hiddenText, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
     ok = true;
   } catch (err) {
     if (cancelled || err instanceof Cancelled) {
@@ -2368,7 +2375,7 @@ async function checkRedactions(bytes, sources, built, file, files) {
 async function checkContents(bytes, password, sources) {
   let tools;
   try {
-    tools = { ...await import('./pdf-usage.js'), ...(sources.length ? await import('./pdf-view.js') : {}) };
+    tools = { ...await import('./pdf-usage.js'), ...(sources.length ? { ...await import('./pdf-view.js'), ...await import('./pdf-images.js') } : {}) };
   } catch (err) {
     console.error(err);
     throw redactionError(t('Não deu para conferir o PDF pronto. Confira a conexão e tente de novo: o PDF não foi gerado.'));
@@ -2378,6 +2385,7 @@ async function checkContents(bytes, password, sources) {
     const result = await tools.openPdf(bytes, { ...tools.OWN_LIMITS, password: password || null, known: sources.map(({ doc }) => doc.usage?.texts).filter(Boolean) });
     left = tools.unusedObjects(result);
     if (!left.length && sources.length) left = await tools.hiddenLeft(result, sources);
+    if (!left.length && sources.length) left = await tools.dirtyImages(result, sources.flatMap(({ pages }) => pages));
   } catch (err) {
     console.error(err);
     throw redactionError(t('Não deu para conferir o PDF pronto: ele não foi gerado. Se forem muitas páginas, tente gerar em partes.'));
@@ -2385,6 +2393,20 @@ async function checkContents(bytes, password, sources) {
   if (!left.length) return;
   console.error('Sem uso no PDF:', left);
   throw redactionError(t('A conferência achou no arquivo algo que nenhuma página mostra: o PDF não foi gerado. Avise a gente, por favor.'));
+}
+
+// Tira os metadados das imagens dos PDFs de origem, e a parte delas que a página não mostra (pdf-images.js). Página com
+// imagem que não dá para limpar passa a sair como imagem (doc.unreadable).
+async function cleanPdfImages(list) {
+  for (const doc of new Set(list.filter((page) => page.kind === 'pdf').map((page) => page.doc))) {
+    const { cleanImages } = await import('./pdf-images.js');
+    let last = 0;
+    await cleanImages(doc, [...new Set(list.filter((page) => page.doc === doc).map((page) => page.index))], (done, total) => {
+      if (Date.now() - last < 1000) return;
+      last = Date.now();
+      announce(t('Limpando as imagens do PDF: {n} de {total}…', { n: done + 1, total }));
+    });
+  }
 }
 
 // As páginas de um PDF de origem que ficam fora de um arquivo, ou que vão com algo escondido (tarja ou edição que tapou).
@@ -3115,13 +3137,24 @@ const copyError = (message) => Object.assign(new Error(message), { name: 'CopyEr
 let copyDone = Promise.resolve(); // fim da cópia anterior, com o motor dela já fora da memória
 const COPY_WAIT_MS = 20000; // quanto, no máximo, uma cópia espera o motor da anterior (cancelada) desligar
 
+// Página de PDF com texto que só sai como imagem porque o app não consegue separar o que ela mostra, sem tarja nem edição da
+// pessoa: o texto copiado vem da leitura da imagem, e a pessoa precisa saber. Só conta o texto que está na área visível.
+// null: não dá para saber sem ler o que pode estar numa camada oculta, e o aviso não pode depender disso.
+async function hasTextInDoubt({ kind, doc, index, redactions, edits }) {
+  if (kind !== 'pdf' || !doc.unreadable?.has(index) || redactions?.length || edits?.length || allPages.active()) return false;
+  if (doc.layers && (doc.layers.doubt.has(index) || !doc.usage?.drawn[index])) return null;
+  const tools = await loadPdfTools();
+  const { items } = await tools.pdfPageTextItems(doc, index).catch(() => ({ items: [] }));
+  return items.some(({ x0, y0, x1, y1 }) => x1 > 0 && x0 < 1 && y1 > 0 && y0 < 1);
+}
+
 /**
  * @param {object} page
- * @param {{signal: AbortSignal, progress: (message: string) => void}} options signal: fechar a tela ou trocar de
- *   página cancela o OCR; progress: aviso de andamento na tela cheia
+ * @param {{signal: AbortSignal, progress: (message: string) => void, note?: (message: string) => void}} options signal: fechar a
+ *   tela ou trocar de página cancela o OCR; progress: aviso de andamento na tela cheia; note: o que dizer junto com "copiado"
  * @returns {Promise<string>} o texto, nunca vazio (sem texto, dá erro CopyError com a explicação)
  */
-async function pageText(page, { signal, progress }) {
+async function pageText(page, { signal, progress, note }) {
   const covers = await copyCovers(page);
   if (isDocument(page)) {
     // Uma letra tapada em qualquer dos arquivos sai.
@@ -3145,7 +3178,12 @@ async function pageText(page, { signal, progress }) {
     // A leitura é sem o que as edições da página taparam; o que as de "em todas as páginas" tapam sai aqui.
     const words = covers.reduce((list, { cover, edits }) => wordsLeft(page, list, size, { cover, edits, since: coverOf(page) }), read);
     const text = plainText(words);
-    if (!text) throw copyError(t('Não achei texto impresso nesta página.'));
+    const doubt = await hasTextInDoubt(page);
+    if (!text) {
+      throw copyError(doubt ? t('Não consegui ler o texto desta página pela imagem. Se precisar dele, copie do PDF original.')
+        : t('Não achei texto impresso nesta página.'));
+    }
+    if (doubt !== false) note?.(t('O texto foi lido da imagem da página e pode faltar alguma parte: confira.'));
     return text;
   });
 }

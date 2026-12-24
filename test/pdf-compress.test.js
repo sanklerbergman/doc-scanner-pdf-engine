@@ -29,8 +29,8 @@ async function sampleDoc() {
   return openPdf(makeRawPdf({
     1: '<< /Type /Catalog /Pages 2 0 R >>',
     2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /A 5 0 R /B 6 0 R /C 7 0 R /D 8 0 R /E 10 0 R /F 11 0 R >> >> >>',
-    4: { data: `q 100 0 0 100 0 0 cm /A Do /B Do /C Do /D Do /E Do /F Do Q ${'BT /F1 12 Tf (texto repetido) Tj ET '.repeat(60)}` },
+    3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /A 5 0 R /B 6 0 R /C 7 0 R /D 8 0 R /E 10 0 R /F 11 0 R >> /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>',
+    4: { data: `q 100 0 0 100 0 0 cm /A Do /B Do /C Do /D Do /E Do /F Do Q ${'BT /F1 12 Tf 9 9 Td (texto repetido) Tj ET '.repeat(60)}` },
     5: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace /DeviceRGB /BitsPerComponent 8', data: rgb, deflate: true },
     6: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode', data: fixture('rgb-40x30.jpg') },
     7: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace [/Indexed /DeviceRGB 1 <000000ffffff>] /BitsPerComponent 8', data: noise(1200), deflate: true },

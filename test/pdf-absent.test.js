@@ -200,6 +200,51 @@ test('em padrão, letra Type3, máscara e anotação, e com o nome escrito de ou
   }
 });
 
+// Um conteúdo de um PDF montado por withoutAbsent, com tudo o que não está compactado.
+async function plainText(result) {
+  const clean = await openPdf(result.bytes);
+  let out = '';
+  for (const num of clean.entries.keys()) {
+    const value = clean.object(num);
+    if (value instanceof PdfStream && !value.dict.has('Filter')) out += Buffer.from(value.data).toString('latin1');
+  }
+  return out;
+}
+
+test('a citação dentro de uma letra é achada também quando a fonte foi escolhida fora do bloco, e ao lado do que está fora da área (#59)', async () => {
+  const { withoutAbsent } = await import('../web/js/pdf-absent.js');
+  const letter = {
+    11: '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 97 /LastChar 97 /Widths [9] /Encoding << /Differences [97 /a] >> /CharProcs << /a 15 0 R >> /Resources << >> >>',
+    15: { data: '9 0 d0 0 0 5 5 re f /Nada Do' },
+  };
+  // O bloco /Fm escreve com a fonte que a página escolheu.
+  const inherited = sheets({ page: 'BT /T 12 Tf ET', block: 'BT 9 9 Td (a) Tj ET', more: letter });
+  inherited[3] = inherited[3].replace('/F 9 0 R', '/F 9 0 R /T 11 0 R');
+  // A mesma citação numa página com texto fora da área visível, que o app refaz (pdf-trim.js).
+  const outside = sheets({ page: '/Nada Do BT /F 12 Tf 20 900 Td (LONGE) Tj ET' });
+  for (const [what, objects] of Object.entries({ inherited, outside })) {
+    const doc = await openPdf(makeRawPdf(objects).bytes);
+    for (const copied of [false, true]) {
+      const result = await withoutAbsent(doc, 0, copied);
+      assert.ok(result, `${what}, cópia: ${copied}`);
+      assert.doesNotMatch(await plainText(result), /Nada/, `${what}, cópia: ${copied}`);
+    }
+  }
+});
+
+test('página em dúvida nas camadas: a cópia da prévia não sai, nem sem a citação (#59)', async () => {
+  const { withoutAbsent } = await import('../web/js/pdf-absent.js');
+  const objects = sheets({ page: '/Nada Do 7 Tr /OC /C BDC BT /F 9 Tf (OCULTO) Tj ET EMC 0 Tr', more: { 10: '<< /Type /OCG /Name (a) >>' } });
+  objects[1] = '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [10 0 R] /D << /OFF [10 0 R] >> >> >>';
+  objects[3] = objects[3].replace('/Font', '/Properties << /C 10 0 R >> /Font');
+  const doc = await openPdf(makeRawPdf(objects).bytes);
+  assert.ok(doc.layers.doubt.has(0));
+  assert.equal(await withoutAbsent(doc, 0, true), null);
+  const plain = await withoutAbsent(doc, 0, false);
+  assert.ok(plain, 'do arquivo original, o PDF.js esconde a camada');
+  assert.doesNotMatch(await plainText(plain), /Nada/);
+});
+
 // ---------- O que existe e não pôde ser lido continua recusado ----------
 
 const REFUSED = /^Não deu para desenhar uma imagem da página 1 \(do PDF (folhas|senha)\.pdf\)\. O PDF não foi gerado/;
@@ -275,11 +320,13 @@ for (const where of ['no nível de cima', 'no próprio conteúdo']) {
   });
 }
 
-test('PDF com senha e imagem boa só no nível de cima, sem citação do que não existe: a página continua marcada com falta', async () => {
-  // A cópia que o app desenha só leva a lista da página: a imagem falta nela, e isso não pode passar em silêncio.
-  const bytes = await FORMATS['com senha'](elsewhere('no nível de cima'));
-  assert.equal((await open(bytes, 'senha.pdf')).drawn, false);
-  await refuses(bytes, 'senha.pdf');
+test('PDF com senha e imagem boa só no nível de cima, sem citação do que não existe: a cópia leva a imagem, e a prévia está inteira', async () => {
+  // A cópia que o app desenha leva a lista da página somada às de cima, como o PDF.js (joinResources, #59).
+  const expected = await open(await FORMATS['com senha'](sheets()), 'senha.pdf');
+  const seen = await preview(expected);
+  const sheet = await open(await FORMATS['com senha'](elsewhere('no nível de cima')), 'senha.pdf');
+  assert.equal(sheet.drawn, true);
+  assert.ok(Buffer.from((await preview(sheet)).data).equals(Buffer.from(seen.data)), 'a mesma prévia');
 });
 
 test('PDF com senha e camadas, imagem na lista do próprio conteúdo: a lista vale também com o conteúdo refeito', async () => {

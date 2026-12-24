@@ -92,7 +92,7 @@ test('#16: o PDF com senha desenha a prévia (a cópia decifrada) já com os val
   if (!encrypted) return; // sem o qpdf (fora do CI)
   const { doc } = await openPdfFile(new File([encrypted.output], 'formulario.pdf'), 'senha');
   assert.ok(doc.form, 'os campos vêm junto: o leitor decifra tudo ao abrir');
-  assert.match(latin1(doc.previewBytes), /\(Fulano de Tal\) Tj/);
+  assert.match(latin1(doc.preview.bytes), /\(Fulano de Tal\) Tj/);
 });
 
 test('ao abrir: a nota diz quantos campos o formulário tem, e o aviso do #16 só fica para o que o app não desenha igual', async () => {

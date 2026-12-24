@@ -52,7 +52,8 @@ test('página que divide uma imagem com a que ficou de fora: sai como imagem', a
 
 test('com as duas páginas no arquivo, as duas são copiadas', async () => {
   blind = false;
-  assert.deepEqual(await generate(''), [{ pages: 2, whole: true, photo: false }]);
+  // Cada uma leva a imagem só com a parte que mostra (#59): a inteira não está no arquivo.
+  assert.deepEqual(await generate(''), [{ pages: 2, whole: false, photo: false }]);
 });
 
 test('se a escolha errar, a conferência recusa, e nenhum arquivo é entregue', async () => {

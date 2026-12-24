@@ -12,7 +12,7 @@ const OPENED = 'Nas imagens, cubra com folga: deixe em volta do dado uma margem 
 const RECT = { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.2 };
 const EDIT = { type: 'rect', ...RECT };
 
-const doc = { pages: [{}, {}, {}] };
+const doc = { pages: [{}, {}, {}], clean: {} }; // passou pela limpeza ao abrir (pdf-trim.js)
 const pdf = (index, more = {}, from = doc) => ({ kind: 'pdf', doc: from, index, ...more });
 const whole = [pdf(0), pdf(1), pdf(2)];
 const photo = (more = {}) => ({ kind: 'photo', ...more });
@@ -31,19 +31,20 @@ const CASES = [
   ['Word com imagem', [picture()], one, false, '', true],
   ['Word com imagem e tarja', [picture({ redactions: [RECT] })], one, false, 'folga', true],
   ['Word com imagem fora dos intervalos', [word(), picture()], () => [[0]], false, '', true],
-  ['PDF inteiro sem mudança', whole, one, false, '', false],
-  ['PDF inteiro, fora de ordem, com uma foto', [pdf(2), photo(), pdf(0), pdf(1)], one, false, '', false],
-  ['dois PDFs inteiros juntos', [...whole, pdf(0, {}, { pages: [{}] })], one, false, '', false],
-  ['PDF de uma página e foto, um PDF por página', [pdf(0, {}, { pages: [{}] }), photo()], each, false, '', false],
-  ['PDF com tarja', [pdf(0, { redactions: [RECT] }), pdf(1), pdf(2)], one, true, '', false],
-  ['PDF com texto trocado', [pdf(0), pdf(1, { redactions: [{ ...RECT, color: 'white', text: 'novo', size: 0.02 }] }), pdf(2)], one, true, '', false],
-  ['foto com tarja junto de um PDF inteiro', [photo({ redactions: [RECT] }), ...whole], one, true, 'folga', false],
-  ['PDF com lista de tarjas vazia', [pdf(0, { redactions: [], edits: [] }), pdf(1), pdf(2)], one, false, '', false],
-  ['uma página do PDF removida', [pdf(0), pdf(2)], one, true, '', false],
-  ['um PDF por página', whole, each, true, '', false],
-  ['PDF dividido por intervalos', whole, () => [[0, 1], [2]], true, '', false],
-  ['intervalo que deixa uma página do PDF de fora', whole, () => [[0, 1]], true, '', false],
-  ['PDF com edição', [pdf(0, { edits: [EDIT] }), pdf(1), pdf(2)], one, false, '', false],
+  ['PDF inteiro sem mudança', whole, one, false, '', true],
+  ['PDF aberto pela versão anterior, sem a limpeza', [pdf(0, {}, { pages: [{}] })], one, false, '', false],
+  ['PDF inteiro, fora de ordem, com uma foto', [pdf(2), photo(), pdf(0), pdf(1)], one, false, '', true],
+  ['dois PDFs inteiros juntos', [...whole, pdf(0, {}, { pages: [{}], clean: {} })], one, false, '', true],
+  ['PDF de uma página e foto, um PDF por página', [pdf(0, {}, { pages: [{}], clean: {} }), photo()], each, false, '', true],
+  ['PDF com tarja', [pdf(0, { redactions: [RECT] }), pdf(1), pdf(2)], one, true, '', true],
+  ['PDF com texto trocado', [pdf(0), pdf(1, { redactions: [{ ...RECT, color: 'white', text: 'novo', size: 0.02 }] }), pdf(2)], one, true, '', true],
+  ['foto com tarja junto de um PDF inteiro', [photo({ redactions: [RECT] }), ...whole], one, true, 'folga', true],
+  ['PDF com lista de tarjas vazia', [pdf(0, { redactions: [], edits: [] }), pdf(1), pdf(2)], one, false, '', true],
+  ['uma página do PDF removida', [pdf(0), pdf(2)], one, true, '', true],
+  ['um PDF por página', whole, each, true, '', true],
+  ['PDF dividido por intervalos', whole, () => [[0, 1], [2]], true, '', true],
+  ['intervalo que deixa uma página do PDF de fora', whole, () => [[0, 1]], true, '', true],
+  ['PDF com edição', [pdf(0, { edits: [EDIT] }), pdf(1), pdf(2)], one, false, '', true],
   ['foto com edição', [photo({ edits: [EDIT] })], one, true, '', true],
   ['Word com edição', [word({ edits: [EDIT] })], one, true, '', true],
   ['foto com lista de edições vazia', [photo({ edits: [] })], one, false, '', true, false, [[[]]]],
@@ -53,16 +54,16 @@ const CASES = [
   ['Word com imagem sem tarja, junto de um sem imagem com tarja', [picture(), word({ redactions: [RECT] })], one, false, 'tarjas', true],
   ['Word sem imagem própria, com uma posta no Editar, e tarja', [word({ redactions: [RECT], edits: [{ type: 'image', ...RECT }] })], one, true, 'folga', true],
   ['foto e Word sem imagem, os dois com tarja', [photo({ redactions: [RECT] }), word({ redactions: [RECT] })], one, false, 'folga', true],
-  ['foto com tarja, junto de um PDF com tarja', [photo({ redactions: [RECT] }), pdf(0, { redactions: [RECT] }), pdf(1), pdf(2)], one, true, 'folga', false],
+  ['foto com tarja, junto de um PDF com tarja', [photo({ redactions: [RECT] }), pdf(0, { redactions: [RECT] }), pdf(1), pdf(2)], one, true, 'folga', true],
   ['foto com tarja fora dos intervalos', [photo(), photo({ redactions: [RECT] })], () => [[0]], false, '', true],
   ['foto e Word, edição só na foto, tarja só no Word', [photo({ edits: [EDIT] }), word({ redactions: [RECT] })], one, true, 'tarjas', true, true],
   ['duas fotos, edição só na segunda, um PDF por página', [photo(), photo({ edits: [EDIT] })], each, true, '', true],
   ['duas fotos, a que tem edição fora dos intervalos', [photo(), photo({ edits: [EDIT] })], () => [[0]], false, '', true],
   ['foto numerada em "em todas as páginas"', [photo()], one, true, '', true, false, [[[EDIT]]]],
-  ['PDF inteiro numerado em "em todas as páginas"', whole, one, false, '', false, false, [[[EDIT], [EDIT], [EDIT]]]],
-  ['foto com edição que não tapa, junto de um PDF inteiro', [photo({ edits: [EDIT] }), ...whole], one, true, '', false],
-  ['PDF em que uma edição tapou', [pdf(0, { edits: [EDIT] }), pdf(1), pdf(2)], one, true, '', false, true],
-  ['foto em que uma edição tapou, junto de um PDF inteiro', [photo({ edits: [EDIT] }), ...whole], one, true, '', false, true],
+  ['PDF inteiro numerado em "em todas as páginas"', whole, one, false, '', true, false, [[[EDIT], [EDIT], [EDIT]]]],
+  ['foto com edição que não tapa, junto de um PDF inteiro', [photo({ edits: [EDIT] }), ...whole], one, true, '', true],
+  ['PDF em que uma edição tapou', [pdf(0, { edits: [EDIT] }), pdf(1), pdf(2)], one, true, '', true, true],
+  ['foto em que uma edição tapou, junto de um PDF inteiro', [photo({ edits: [EDIT] }), ...whole], one, true, '', true, true],
 ];
 
 const SEALS = {

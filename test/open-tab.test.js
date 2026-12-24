@@ -34,6 +34,8 @@ test('o que a conferência acusa: nome que falta na abertura ou num módulo que 
   assert.deepEqual(after({ 'tool.js': "export const tool = async () => {\n  const [{ a, z }, { q }] = await Promise.all([import('./base.js'), import('./shared.js')]);\n};" }), ['tool.js pede q ao shared.js', 'tool.js pede z ao base.js']);
   assert.deepEqual(after({ 'tool.js': "import { p, q } from './part.js';\nexport const tool = q;" }), [], 'os dois novos: vêm juntos');
   assert.deepEqual(after({ 'sign.js': "import { t } from './shared.js';\nexport const sign = t;" }), ['sign.js pede t ao shared.js'], 'o other.js antigo pode ter trazido o shared.js');
+  assert.deepEqual(after({ 'part.js': "import { w } from './new.js';\nexport const p = w;", 'tool.js': "import { p, q } from './part.js';\nexport const tool = q;", 'new.js': "import { q } from './part.js';\nexport const w = q;" }), [],
+    'só o part.js novo traz o new.js: com o antigo na aba, ninguém o baixa');
   assert.deepEqual(after({ 'tool.js': "import { n } from './new.js';\nexport const tool = n;", 'new.js': "import { b } from './base.js';\nexport const n = b;" }), ['new.js pede b ao base.js']);
 });
 

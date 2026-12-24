@@ -16,6 +16,7 @@ import { stopRenderer } from './pdfjs.js';
 import { makeRawPdf } from './pdf.js';
 import { makeDocx, p, drawing } from './docx.js';
 import { makeCanvas, blankPage, jpegOf, pixelsOf } from './canvas.js';
+import { encodeJpeg } from './jpeg.js';
 
 export const PAGE = { width: 300, height: 400 };
 export const SECRET = 'SEGREDO77';
@@ -247,7 +248,7 @@ export const opaque = (...at) => {
   const picture = makeCanvas(40, 40); // uma por teste: o app devolve a memória da que não usa mais
   Object.assign(picture.getContext('2d'), { fillStyle: '#2255aa' });
   picture.getContext('2d').fillRect(0, 0, 40, 40);
-  storeImage('azul', { kind: 'jpeg', width: 40, height: 40, data: jpegOf(picture), picture });
+  storeImage('azul', { kind: 'jpeg', width: 40, height: 40, data: encodeJpeg(picture), picture });
   return { type: 'image', ...box(...at), image: 'azul', order: order++ };
 };
 export const ink = (strokes, width) => ({ ...inkFromStrokes(strokes.map((s) => s.map(([x, y]) => [x / 300, y / 400])), { color: '#1d4ed8', width }, PAGE), order: order++ });

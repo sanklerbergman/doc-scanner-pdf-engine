@@ -26,6 +26,7 @@ const MAX_CONTENT = 128 * 1024 * 1024; // por conteúdo
 /** Limites para reabrir um PDF que o próprio app montou: ele soma vários PDFs de origem, cada um com o limite dele. */
 export const OWN_LIMITS = {
   maxObjects: Infinity, maxPages: Infinity, maxStreamSize: 512 * 1024 * 1024, maxTotalSize: Infinity, maxContents: Infinity, maxDecoded: Infinity,
+  asIs: true, // não limpa de novo o que o app acabou de montar (pdf-trim.js)
 };
 
 export class Unreadable extends Error {}
@@ -281,9 +282,10 @@ function imageDataEnd(data, from, keys) {
 /**
  * Lê um conteúdo, operador por operador.
  * @param {Uint8Array} data o conteúdo já descompactado
- * @param {(op: string, names: string[], operands: number[], at: number) => void} on names: os nomes soltos antes do
+ * @param {(op: string, names: string[], operands: number[], at: number, from: number) => void} on names: os nomes soltos antes do
  *   operador (na imagem embutida, BI, os nomes de cor); operands: onde cada número solto começa (numberAt); at: onde
- *   o operador termina. As duas listas são reaproveitadas: quem quiser guardar, copie
+ *   o operador termina; from: onde a instrução começa, com os operandos. As duas listas são reaproveitadas: quem quiser
+ *   guardar, copie
  * @param {{numbers?: boolean}} [options] numbers: falso para não anotar os números, o que é mais rápido
  */
 export function readContent(data, on, { numbers = true } = {}) {
@@ -293,6 +295,7 @@ export function readContent(data, on, { numbers = true } = {}) {
   const names = [];
   const operands = [];
   let lenient = 0; // entre BX e EX, operador desconhecido é ignorado
+  let from = -1; // onde a instrução de agora começa
 
   const nameAt = () => { // i logo depois da barra
     let out = '';
@@ -357,8 +360,9 @@ export function readContent(data, on, { numbers = true } = {}) {
   while (i < n) {
     const b = data[i];
     const kind = KIND[b];
-    if (kind === 1) i++;
-    else if (kind === 4) {
+    if (kind === 1) { i++; continue; }
+    if (from < 0 && b !== 0x25) from = i;
+    if (kind === 4) {
       if (numbers && !depth) operands.push(i);
       do i++; while (i < n && KIND[data[i]] === 4);
       // Operador colado no número ("40Tf"): é lido na próxima volta. "1e5" é um número que alguns programas escrevem.
@@ -389,8 +393,9 @@ export function readContent(data, on, { numbers = true } = {}) {
         if (!lenient) throw new Unreadable();
       } else if (op === 'BX') lenient++;
       else if (op === 'EX') lenient = Math.max(0, lenient - 1);
-      else if (op === 'BI') on(op, inlineImage(), operands, i);
-      else on(op, names, operands, i);
+      else if (op === 'BI') on(op, inlineImage(), operands, i, from);
+      else on(op, names, operands, i, from);
+      from = -1;
       if (names.length) names.length = 0; // esvaziar sem precisar, milhões de vezes, custa caro
       if (operands.length) operands.length = 0;
     }
@@ -399,6 +404,19 @@ export function readContent(data, on, { numbers = true } = {}) {
 
 /** O número que começa em data[at]. */
 export function numberAt(data, at) {
+  // Quase todos: sinal, dígitos e no máximo um ponto. O resto passa pelo caminho lento.
+  let i = at;
+  const minus = data[i] === 0x2d;
+  if (minus || data[i] === 0x2b) i++;
+  let whole = 0;
+  let scale = 0;
+  let digits = 0;
+  for (; ; i++) {
+    const d = data[i] - 0x30;
+    if (d >= 0 && d <= 9) { whole = whole * 10 + d; scale *= 10; digits++; } else if (data[i] === 0x2e && !scale) scale = 1;
+    else break;
+  }
+  if (digits && digits < 16 && !(KIND[data[i]] === 4 || (data[i] | 32) === 0x65)) return (minus ? -whole : whole) / (scale || 1);
   let end = at;
   while (end < data.length && (isNumeric(data[end]) || (data[end] | 32) === 0x65)) end++;
   const text = String.fromCharCode(...data.subarray(at, Math.min(end, at + 64)));
@@ -406,17 +424,86 @@ export function numberAt(data, at) {
   return Number.isFinite(value) ? value : 0;
 }
 
+const HEX = Uint8Array.from({ length: 256 }, (_, b) => (b >= 0x30 && b <= 0x39 ? b - 0x30 : (b | 32) >= 0x61 && (b | 32) <= 0x66 ? (b | 32) - 0x57 : 255));
+const ESCAPES = { 0x6e: 10, 0x72: 13, 0x74: 9, 0x62: 8, 0x66: 12 };
+
+/**
+ * Os textos e os números dos operandos de um operador de texto (Tj, TJ, ' e "), na ordem.
+ * @param {Uint8Array} data
+ * @param {number} from onde a instrução começa (readContent)
+ * @param {number} to onde ela termina
+ * @returns {Array<number[] | number>} cada texto como a lista de bytes dele
+ */
+export function textPieces(data, from, to) {
+  const out = [];
+  let i = from;
+  while (i < to) {
+    const b = data[i];
+    if (b === 0x28) {
+      const bytes = [];
+      i++;
+      for (let open = 1; i < to;) {
+        let c = data[i++];
+        if (c === 0x5c) {
+          c = data[i++];
+          if (c >= 0x30 && c <= 0x37) {
+            let code = c - 0x30;
+            for (let k = 0; k < 2 && data[i] >= 0x30 && data[i] <= 0x37; k++) code = code * 8 + data[i++] - 0x30;
+            bytes.push(code & 255);
+          } else if (c === 13) { if (data[i] === 10) i++; } else if (c !== 10) bytes.push(ESCAPES[c] ?? c);
+          continue;
+        }
+        if (c === 0x28) open++;
+        else if (c === 0x29 && --open === 0) break;
+        bytes.push(c);
+      }
+      out.push(bytes);
+    } else if (b === 0x3c) {
+      const bytes = [];
+      let high = -1;
+      for (i++; i < to && data[i] !== 0x3e; i++) {
+        const v = HEX[data[i]];
+        if (v > 15) continue;
+        if (high < 0) high = v;
+        else { bytes.push(high * 16 + v); high = -1; }
+      }
+      if (high >= 0) bytes.push(high * 16);
+      i++;
+      out.push(bytes);
+    } else if (b === 0x25) while (i < to && data[i] !== 10 && data[i] !== 13) i++;
+    else if (KIND[b] === 4) {
+      out.push(numberAt(data, i));
+      while (i < to && KIND[data[i]] === 4) i++;
+    } else i++;
+  }
+  return out;
+}
+
+const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 const CALLS = { Do: 'XObject', Tf: 'Font', gs: 'ExtGState', cs: 'ColorSpace', CS: 'ColorSpace', scn: 'Pattern', SCN: 'Pattern', sh: 'Shading' };
 
 /**
  * Os nomes de recursos que um conteúdo chama, por lista.
  * @param {Uint8Array} data o conteúdo já descompactado
- * @returns {Record<string, Set<string>>}
+ * @returns {Record<string, Set<string>> & {letters: Map<string, Set<number>>}} letters: por fonte, os códigos de um byte
+ *   dos textos escritos com ela ('' quando a fonte não foi escolhida neste conteúdo)
  */
 export function contentNames(data) {
   const used = Object.fromEntries(CATEGORIES.map((key) => [key, new Set()]));
-  readContent(data, (op, names) => {
+  Object.defineProperty(used, 'letters', { value: new Map() }); // não é uma lista de recursos: fora da contagem
+  let font = '';
+  const stack = [];
+  readContent(data, (op, names, _, at, from) => {
+    if (op === 'q') { stack.push(font); return; }
+    if (op === 'Q') { font = stack.length ? stack.pop() : font; return; }
+    if (SHOWS.has(op)) {
+      if (!used.letters.has(font)) used.letters.set(font, new Set());
+      const codes = used.letters.get(font);
+      for (const piece of textPieces(data, from, at)) if (typeof piece !== 'number') for (const code of piece) codes.add(code);
+      return;
+    }
     if (!names.length) return;
+    if (op === 'Tf') font = names.at(-1);
     if (op === 'BI') for (const name of names) used.ColorSpace.add(name);
     else if (CALLS[op]) used[CALLS[op]].add(names.at(-1));
     else if ((op === 'BDC' || op === 'DP') && names.length > 1) used.Properties.add(names.at(-1));
@@ -426,27 +513,56 @@ export function contentNames(data) {
 
 // ---------- Quem usa o quê ----------
 
+const NO_CODES = new Set();
+
+// Os nomes das letras de uma fonte Type3 para estes códigos; null quando a lista da fonte não diz algum deles.
+function glyphNames(doc, font, codes) {
+  const encoding = doc.resolve(font.get('Encoding'));
+  const list = encoding instanceof PdfDict ? doc.resolve(encoding.get('Differences')) : null;
+  if (!Array.isArray(list)) return null;
+  const named = new Map();
+  let code = 0;
+  for (const each of list) {
+    const item = doc.resolve(each);
+    if (typeof item === 'number') code = item;
+    else if (item instanceof PdfName) named.set(code++, item.value);
+  }
+  const plain = !encoding.has('BaseEncoding');
+  if (!plain && [...codes].some((each) => !named.has(each))) return null;
+  return new Set([...codes].map((each) => named.get(each)));
+}
+
 // Um conteúdo (formulário, padrão ou letra) alcançado por outro, com a lista que ele herda se não tiver uma.
 const ownResources = (stream, inherited) => stream.dict.get('Resources') ?? inherited;
 
 // O stream que vai para a cópia: o refeito sem as camadas ocultas (pdf-layers.js), quando há.
-export const current = (doc, stream) => doc.layers?.streams.get(stream) ?? stream;
+// Depois, o sem descrições escondidas (pdf-trim.js) e, na imagem, o sem metadados (pdf-images.js).
+export function current(doc, stream) {
+  const plain = doc.layers?.streams.get(stream) ?? stream;
+  return doc.clean?.streams.get(plain) ?? plain;
+}
 
 /**
  * Percorre o que um conteúdo usa e chama os visitantes. Cada par (conteúdo, lista) uma vez só.
  * @param {object} doc
  * @param {{role: (value: object, role: string, glyph?: boolean) => void, use: (map: PdfDict, name: string) => void,
- *   names: (stream: PdfStream) => Record<string, Set<string>> | null, failed: () => void}} on
+ *   names: (stream: PdfStream) => Record<string, Set<string>> | null, failed: () => void, allLetters?: boolean}} on
+ *   allLetters: de cada fonte Type3, conta todas as letras, e não só as escritas
  */
 export function walker(doc, on) {
   const seen = new Map(); // conteúdo → listas com que já foi lido, com os nomes que cada uma não tem
   let page = null; // a lista da página: vários leitores procuram nela o nome que falta na lista do bloco
   let missed = new Set(); // as faltas já procuradas nesta página
+  let drawnLetters = false; // a página usa uma fonte Type3
+  let inherited = false; // um bloco escreve com a fonte de quem o chamou
   const queue = [];
   const startPage = (resources) => {
     page = resources;
     missed = new Set();
+    drawnLetters = inherited = false;
   };
+  // A letra desenhada numa fonte que o bloco não escolheu: não dá para saber de qual fonte ela é.
+  const settle = () => { if (drawnLetters && inherited) on.failed(); };
   const content = (stream, resources) => queue.push([stream, resources]);
   // Uma cor pode apontar para outra da mesma lista pelo nome ([/Indexed /Cs1 …]).
   const color = (value, resources, depth = 0) => {
@@ -472,17 +588,23 @@ export function walker(doc, on) {
     on.role(stream, 'form');
     content(stream, ownResources(stream, resources));
   };
-  const font = (value, resources) => {
+  // codes: as letras escritas com ela; sem saber quais, todas.
+  const font = (value, resources, codes) => {
     if (!(value instanceof PdfDict)) return;
     if (!isName(doc.resolve(value.get('Subtype')), 'Type3')) return on.role(value, 'font');
     on.role(value, 'type3');
+    drawnLetters = true;
     const own = value.get('Resources') ?? resources;
     const list = doc.resolve(own);
     if (list instanceof PdfDict && value.has('Resources')) on.role(list, 'resources');
     // De cada letra, conta o que ela chama.
     const letters = doc.resolve(value.get('CharProcs'));
     if (letters instanceof PdfDict) {
-      for (const item of letters.values()) {
+      on.role(letters, 'names');
+      const called = codes ? glyphNames(doc, value, codes) : null;
+      for (const [name, item] of letters) {
+        if (called && !called.has(name)) continue;
+        on.use(letters, name);
         const stream = doc.resolve(item);
         if (stream instanceof PdfStream) { on.role(stream, 'content', true); content(stream, own); }
       }
@@ -525,7 +647,8 @@ export function walker(doc, on) {
         state(doc.resolve(value.get('ExtGState')), resources);
       }
     },
-    Font: font, ExtGState: state, Shading: shading, ColorSpace: color, Properties() {},
+    Font: font, ExtGState: state, Shading: shading, ColorSpace: color,
+    Properties: () => false, // camadas e arquivos associados: nada do que ela guarda se vê, e as camadas já foram resolvidas
   };
   const use = (names, resources) => {
     const list = doc.resolve(resources);
@@ -536,9 +659,10 @@ export function walker(doc, on) {
       if (!(map instanceof PdfDict)) continue;
       on.role(map, 'names');
       for (const name of key === 'ColorSpace' ? [...names[key], ...DEFAULT_SPACES] : names[key]) {
-        if (map.has(name) && visit[key](doc.resolve(map.get(name)), resources) !== false) on.use(map, name);
+        if (map.has(name) && visit[key](doc.resolve(map.get(name)), resources, key === 'Font' && !on.allLetters ? names.letters?.get(name) ?? NO_CODES : undefined) !== false) on.use(map, name);
       }
     }
+    if (names.letters?.has('')) inherited = true;
   };
   // Os nomes que a lista não tem, ou null.
   const missing = (names, list) => {
@@ -549,6 +673,7 @@ export function walker(doc, on) {
       if (absent.length) some = true;
       return [key, new Set(absent)];
     }));
+    left.letters = names.letters;
     return some ? left : null;
   };
   const step = (stream, resources, names) => {
@@ -566,7 +691,7 @@ export function walker(doc, on) {
       use(left, page);
     }
   };
-  return { queue, form, use, step, startPage };
+  return { queue, form, use, step, startPage, settle };
 }
 
 // Aparências visíveis das anotações de uma página, já posicionadas: [{stream, matrix}].
@@ -591,25 +716,53 @@ export function flattenAnnotations(doc, page, fill) {
       appearance = state instanceof PdfName ? doc.resolve(appearance.get(state.value)) : null;
     }
     if (!(appearance instanceof PdfStream)) continue;
-    appearance = doc.layers?.streams.get(appearance) ?? appearance; // sem o que estiver em camadas ocultas
+    const trimmed = doc.clean?.annots.get(page)?.get(annot);
+    if (trimmed?.away) continue; // fora da área visível
+    // Sem o que estiver em camadas ocultas nem fora da área visível.
+    const placed = placeAppearance(doc, doc.box(annot.get('Rect')), trimmed?.streams.get(appearance) ?? current(doc, appearance));
+    if (placed) out.push(placed);
+  }
+  return out;
+}
+
+/** Uma aparência na posição dela: {stream, matrix}, ou null se não há o que desenhar. */
+export function placeAppearance(doc, rect, appearance) {
+  const bbox = doc.box(appearance.dict.get('BBox'));
+  if (!rect || !bbox) return null;
+  const m = doc.resolve(appearance.dict.get('Matrix'));
+  const [a, b, c, d, e, f] = Array.isArray(m) && m.length === 6 && m.every((v) => typeof v === 'number') ? m : [1, 0, 0, 1, 0, 0];
+  const corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[0], bbox[3]], [bbox[2], bbox[3]]]
+    .map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
+  const xs = corners.map(([x]) => x);
+  const ys = corners.map(([, y]) => y);
+  const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+  if (box[2] - box[0] <= 0 || box[3] - box[1] <= 0) return null;
+  const sx = (rect[2] - rect[0]) / (box[2] - box[0]);
+  const sy = (rect[3] - rect[1]) / (box[3] - box[1]);
+  // Aparência sem /Subtype /Form não pode ser desenhada com Do: completa o dicionário.
+  const dict = new PdfDict(appearance.dict);
+  dict.set('Type', new PdfName('XObject'));
+  dict.set('Subtype', new PdfName('Form'));
+  return { stream: new PdfStream(dict, appearance.data), matrix: [sx, 0, 0, sy, rect[0] - box[0] * sx, rect[1] - box[1] * sy] };
+}
+
+/**
+ * As anotações que a cópia pode desenhar, com todos os desenhos de cada uma (a caixa pode ser marcada no app).
+ * @returns {Array<{annot: PdfDict, rect: number[], streams: PdfStream[]}>}
+ */
+export function annotationStates(doc, page) {
+  const annots = doc.resolve(page.node.get('Annots'));
+  const out = [];
+  for (const ref of Array.isArray(annots) ? annots.slice(0, 2000) : []) {
+    const annot = doc.resolve(ref);
+    if (!(annot instanceof PdfDict)) continue;
+    const flags = doc.resolve(annot.get('F')) ?? 0;
+    const subtype = doc.resolve(annot.get('Subtype'));
+    if (flags & (2 | 32) || isName(subtype, 'Popup') || isName(subtype, 'Link') || doc.layers?.isHidden(annot.get('OC'))) continue;
     const rect = doc.box(annot.get('Rect'));
-    const bbox = doc.box(appearance.dict.get('BBox'));
-    if (!rect || !bbox) continue;
-    const m = doc.resolve(appearance.dict.get('Matrix'));
-    const [a, b, c, d, e, f] = Array.isArray(m) && m.length === 6 && m.every((v) => typeof v === 'number') ? m : [1, 0, 0, 1, 0, 0];
-    const corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[0], bbox[3]], [bbox[2], bbox[3]]]
-      .map(([x, y]) => [a * x + c * y + e, b * x + d * y + f]);
-    const xs = corners.map(([x]) => x);
-    const ys = corners.map(([, y]) => y);
-    const box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-    if (box[2] - box[0] <= 0 || box[3] - box[1] <= 0) continue;
-    const sx = (rect[2] - rect[0]) / (box[2] - box[0]);
-    const sy = (rect[3] - rect[1]) / (box[3] - box[1]);
-    // Aparência sem /Subtype /Form não pode ser desenhada com Do: completa o dicionário.
-    const dict = new PdfDict(appearance.dict);
-    dict.set('Type', new PdfName('XObject'));
-    dict.set('Subtype', new PdfName('Form'));
-    out.push({ stream: new PdfStream(dict, appearance.data), matrix: [sx, 0, 0, sy, rect[0] - box[0] * sx, rect[1] - box[1] * sy] });
+    const appearance = doc.resolve(doc.resolve(annot.get('AP'))?.get?.('N'));
+    const states = appearance instanceof PdfDict ? [...appearance.values()].slice(0, 100).map((item) => doc.resolve(item)) : [appearance];
+    if (rect) out.push({ annot, rect, streams: states.filter((item) => item instanceof PdfStream) });
   }
   return out;
 }
@@ -621,15 +774,18 @@ export function annotationForms(doc, page) {
   for (const ref of Array.isArray(annots) ? annots.slice(0, 2000) : []) {
     const annot = doc.resolve(ref);
     const flags = annot instanceof PdfDict ? doc.resolve(annot.get('F')) ?? 0 : 0;
-    if (flags & (2 | 32)) continue; // oculta: nunca vai
+    const trimmed = doc.clean?.annots.get(page)?.get(annot);
+    if (flags & (2 | 32) || trimmed?.away) continue; // oculta, ou fora da área visível: nunca vai
     const appearance = annot instanceof PdfDict ? doc.resolve(doc.resolve(annot.get('AP'))?.get?.('N')) : null;
     const states = appearance instanceof PdfDict ? [...appearance.values()].slice(0, 100).map((item) => doc.resolve(item)) : [appearance];
-    out.push(...states.filter((item) => item instanceof PdfStream));
+    out.push(...states.filter((item) => item instanceof PdfStream).map((item) => trimmed?.streams.get(item) ?? item));
   }
   return out;
 }
 
 export function pageContents(doc, index) {
+  const clean = doc.clean?.contents.get(index); // só com o que a página mostra (pdf-trim.js)
+  if (clean) return clean.map((ref) => doc.resolve(ref));
   const own = doc.layers?.contents.get(index); // refeito sem as camadas ocultas
   if (own) return [own];
   const value = doc.pages[index].node.get('Contents');
@@ -721,7 +877,7 @@ export async function prepareUsage(doc) {
   for (const index of doc.pages.keys()) {
     await breathe();
     const marks = pageMarks(doc, [index], { forms: annotationForms(doc, doc.pages[index]) });
-    if (!marks) doc.unreadable.add(index);
+    if (!marks || doc.clean?.doubt.has(index)) doc.unreadable.add(index);
     usage.drawn.push(marks && [...marks.roles].filter(([value, role]) => value instanceof PdfStream && DRAWN.has(role) && !marks.glyphs.has(value))
       .map(([value]) => value));
   }
@@ -776,7 +932,7 @@ export function conflicting(doc, indices) {
 export function pageMarks(doc, indices, { appearances, resources, forms = [] } = {}) {
   const marks = { roles: new Map(), names: new Map(), glyphs: new Set() };
   let ok = true;
-  const { queue, form, use, step, startPage } = walker(doc, {
+  const { queue, form, use, step, startPage, settle } = walker(doc, {
     role(value, role, glyph = false) {
       const both = bothRoles(value, marks.roles.get(value), role);
       if (!both) ok = false; // o mesmo objeto com dois papéis
@@ -813,6 +969,7 @@ export function pageMarks(doc, indices, { appearances, resources, forms = [] } =
     const drawn = appearances?.get(index) ?? flattenAnnotations(doc, page);
     for (const { stream } of drawn) form(stream, list);
     drain();
+    settle();
   }
   startPage(null);
   for (const stream of forms) form(stream, null);

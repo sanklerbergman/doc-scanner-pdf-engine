@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { parentPort } from 'node:worker_threads';
 import { openPdf, copyPages, PdfError } from '../../web/js/pdf-reader.js';
 import { unusedObjects } from '../../web/js/pdf-usage.js';
+import { cleanImages } from '../../web/js/pdf-images.js';
 import { pagesToDraw, hiddenLeft } from '../../web/js/pdf-view.js';
 import { compressObjects, compressibleBytes } from '../../web/js/pdf-compress.js';
 import { buildPdf, layoutPage } from '../../web/js/pdf.js';
@@ -81,6 +82,7 @@ function sampleValue(field) {
 // Copia as páginas (girando uma sim, outra não, como o app permite), monta o PDF e reabre com o leitor. fill: os campos
 // do formulário (pdf-form.js), como o app passa sempre: os preenchidos e os que outro programa não desenhou (#16).
 async function rebuild(doc, indices, replace, ocr, edits, fill = doc.form?.fill()) {
+  await cleanImages(doc, indices);
   // A página que não dá para saber o que usa, e a que divide com outra o que só mostra em parte, saem como imagem, como no app.
   const readable = indices.filter((index) => !doc.unreadable.has(index));
   const hidden = [...doc.pages.keys()].filter((index) => !indices.includes(index));
@@ -92,7 +94,7 @@ async function rebuild(doc, indices, replace, ocr, edits, fill = doc.form?.fill(
     : { copy: { source: copy, page: copy.pages.get(index) }, rotation: (i % 2) * 90 })));
   let again;
   try {
-    again = await openPdf(out);
+    again = await openPdf(out, { asIs: true });
   } catch (err) {
     throw new OutputError(`o PDF gerado não reabre: ${err.message}`);
   }
@@ -164,6 +166,7 @@ export async function exercise(bytes) {
     stage = 'dividir';
     outputs.push(await rebuild(doc, all.length > 1 ? [all.length - 1, 0] : [0]));
     stage = 'comprimir';
+    await cleanImages(doc, all);
     const replace = await compressObjects(doc, all, { encode });
     outputs.push(await rebuild(doc, all, replace));
     stage = 'OCR';

@@ -170,7 +170,7 @@ test('a mesma imagem várias vezes (duplicada, girada, em outra página): um obj
 
 test('nomes sem colisão na página copiada: a imagem, a máscara e a rubrica com nomes que ela ainda não usa', async () => {
   const doc = await openPdf(rotatedPdf(' /Resources << /Font << /F1 5 0 R >> /XObject << /Ed1 9 0 R >> /ExtGState << /Ed2 << /CA 1 >> >> >>', {
-    4: { data: '/Ed2 gs BT /F1 24 Tf 72 700 Td (Copiada) Tj ET q 9 0 0 9 0 0 cm /Ed1 Do Q' },
+    4: { data: '/Ed2 gs BT /F1 24 Tf 72 700 Td (Copiada) Tj ET q 9 0 0 9 50 50 cm /Ed1 Do Q' },
     9: { dict: '/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8', data: 'x' },
   }));
   const rubric = rubricFromStrokes([[[0.1, 0.5], [0.5, 0.2], [0.9, 0.6]]], { color: '#1d4ed8', width: 3 }, { width: 300, height: 120 }, 900);

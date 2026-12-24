@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { openPdf, copyPages, PdfError, PdfStream } from '../web/js/pdf-reader.js';
 import { makeRawPdf } from './helpers/pdf.js';
-import { buildPdf } from './helpers/qpdf.js';
+import { buildPdf, qpdfRun } from './helpers/qpdf.js';
 
 const latin1 = (bytes) => Buffer.from(bytes).toString('latin1');
 
@@ -35,7 +35,13 @@ async function copied(bytes) {
   return { doc, raw: latin1(out), text: `${latin1(out)}\n${texts.join('\n')}` };
 }
 
-const refused = (bytes) => assert.rejects(openPdf(bytes), (err) => err instanceof PdfError && /camadas ocultas/.test(err.message));
+// O que não dá para separar: a página só pode sair como imagem, e nem a cópia da prévia a leva.
+async function inDoubt(bytes, reason, password) {
+  const doc = await openPdf(bytes, { password });
+  assert.deepEqual([...doc.layers.doubt], [[0, reason]]);
+  assert.ok(doc.unreadable.has(0));
+  assert.throws(() => copyPages(doc, [0], { whole: true }), PdfError);
+}
 
 test('camada oculta: o conteúdo dela sai do PDF novo, junto com o nome da camada', async () => {
   const { doc, text } = await copied(layered({
@@ -96,8 +102,8 @@ test('desenho e imagem ocultos saem, mas posição, cor e recorte continuam', as
     content: 'q /OC /oc1 BDC 1 0 0 1 50 50 cm 1 0 0 rg 0 0 100 100 re W n 0 0 10 10 re f /Im1 Do EMC 0 0 5 5 re f Q',
   }));
   assert.match(text, /1 0 0 1 50 50 cm\n1 0 0 rg/, 'posição e cor continuam');
-  assert.match(text, /0 0 10 10 re\nn/, 'o preenchimento oculto vira só o fim do caminho');
-  assert.match(text, /W\nn/, 'o recorte continua');
+  assert.ok(!text.includes('0 0 10 10 re'), 'o desenho oculto sai com as medidas dele');
+  assert.match(text, /0 0 100 100 re\nW\nn/, 'o recorte continua');
   assert.match(text, /0 0 5 5 re\nf/, 'o desenho fora da camada continua');
   assert.ok(!text.includes('/Im1 Do'));
   assert.ok(!text.includes('/Im1'), 'a imagem só usada pela camada oculta sai dos recursos');
@@ -172,25 +178,31 @@ test('anotação numa camada oculta não é desenhada; aparência com camada ocu
   assert.ok(!text.includes('NOTA OCULTA'));
 });
 
-test('recusa: texto visível na mesma linha de um texto oculto perderia a posição', async () => {
-  await refused(layered({ content: 'BT 72 700 Td /OC /oc1 BDC (OCULTO) Tj EMC ( visivel) Tj ET' }));
+test('página em dúvida: texto visível na mesma linha de um texto oculto perderia a posição', async () => {
+  await inDoubt(layered({ content: 'BT 72 700 Td /OC /oc1 BDC (OCULTO) Tj EMC ( visivel) Tj ET' }), 'um texto visível continua na mesma linha de um texto oculto');
   // Com mudança de posição no meio, dá: Td parte do começo da linha, não do fim do texto.
   const { text } = await copied(layered({ content: 'BT 72 700 Td /OC /oc1 BDC (OCULTO) Tj EMC 0 -14 Td (visivel) Tj ET' }));
   assert.match(text, /\(visivel\) Tj/);
 });
 
-test('recusa: texto oculto usado como recorte, e conteúdo num filtro que o app não lê', async () => {
-  await refused(layered({ content: '7 Tr /OC /oc1 BDC BT (CLIP) Tj ET EMC' }));
-  await refused(makeRawPdf({
+test('página em dúvida: texto oculto usado como recorte, e conteúdo num filtro que o app não lê', async () => {
+  await inDoubt(layered({ content: '7 Tr /OC /oc1 BDC BT (CLIP) Tj ET EMC' }), 'texto oculto usado como recorte');
+  await inDoubt(makeRawPdf({
     1: '<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>',
     2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
     3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>',
     4: { dict: '/Filter /ASCII85Decode', data: '87cURD]i,"Ebo80~>' },
     6: '<< /Type /OCG /Name (N) >>',
-  }).bytes);
+  }).bytes, 'conteúdo compactado num formato que o app não lê');
 });
 
-test('PDF sem tabela de camadas: nada muda', async () => {
+test('PDF com senha e camada que não dá para separar: abre, com a página em dúvida', async () => {
+  const encrypted = qpdfRun(['--encrypt', 'senha', 'dono', '256', '--'], layered({ content: '7 Tr /OC /oc1 BDC BT (CLIP) Tj ET EMC' }));
+  if (!encrypted) return; // sem o qpdf (fora do CI)
+  await inDoubt(encrypted.output, 'texto oculto usado como recorte', 'senha');
+});
+
+test('PDF sem tabela de camadas: tudo continua à vista, e a marca vai sem a lista que ela cita (#59)', async () => {
   const bytes = makeRawPdf({
     1: '<< /Type /Catalog /Pages 2 0 R >>',
     2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
@@ -200,5 +212,6 @@ test('PDF sem tabela de camadas: nada muda', async () => {
   }).bytes;
   const { doc, text } = await copied(bytes);
   assert.equal(doc.layers, undefined);
-  assert.match(text, /\/OC \/oc1 BDC \(TUDO VISIVEL\) Tj EMC/);
+  assert.match(text, /\/OC BMC\s+\(TUDO VISIVEL\) Tj EMC/);
+  assert.doesNotMatch(text, /\/Properties|\/OCG/);
 });

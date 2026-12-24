@@ -8,7 +8,7 @@
 //
 // O codificador de JPEG vem de fora (no app, um canvas; nos testes, um falso): este módulo roda no Node.
 import { PdfDict, PdfName, PdfRef, PdfStream, unpredict } from './pdf-reader.js';
-import { usedStreams } from './pdf-usage.js';
+import { usedStreams, current } from './pdf-usage.js';
 import { readJpegInfo } from './pdf.js';
 import { inflate } from './inflate.js';
 
@@ -74,7 +74,7 @@ export async function compressObjects(doc, indices, { encode, onProgress }) {
   const masks = maskNums(doc, nums);
   for (const [done, num] of nums.entries()) {
     onProgress?.(done, nums.length);
-    const stream = doc.object(num);
+    const stream = current(doc, doc.object(num)); // sem o que não vai para a cópia
     const { dict, data } = stream;
     const { list: filters, params } = filtersOf(doc, dict);
     try {

@@ -1,7 +1,8 @@
 // Leitor de PDF mínimo, sem dependências: o necessário para juntar e dividir PDFs que já existem.
 // Lê a estrutura (objetos, tabela xref clássica ou em stream, object streams, atualizações incrementais,
 // árvore de páginas) e copia páginas inteiras para um PDF novo. Não desenha nada: o conteúdo das páginas
-// (texto, fontes, imagens) vai para o PDF novo byte a byte, sem ser interpretado.
+// (texto, fontes, imagens) vai para o PDF novo como está, sem o que a página não mostra: o que está fora da área
+// visível, as descrições escondidas (pdf-trim.js) e os metadados das imagens (pdf-images.js).
 //
 // Segurança: nada do PDF é executado. Da página só são copiados o conteúdo e os recursos dele; ficam de fora
 // anotações (links, comentários, campos de formulário), ações (/AA, /OpenAction, JavaScript), metadados
@@ -11,8 +12,9 @@
 // PDF com senha: com a senha certa (ou sem senha, quando ele só tem restrições), todos os objetos são decifrados
 // ao abrir (pdf-crypt.js) e a chave é descartada; daí em diante ele é lido como qualquer outro.
 import { inflate, InflateError } from './inflate.js';
-import { prepareLayers } from './pdf-layers.js';
-import { prepareUsage, pageMarks, usedEntries, isStray, flattenAnnotations, inflateWhole, Unreadable } from './pdf-usage.js';
+import { joinResources, prepareLayers } from './pdf-layers.js';
+import { prepareClean } from './pdf-trim.js';
+import { prepareUsage, pageMarks, usedEntries, isStray, flattenAnnotations, inflateWhole, current, Unreadable } from './pdf-usage.js';
 import { ocrLayer, OCR_FONT } from './ocr-layer.js';
 import { editsContent, resourceCollector, ObjectRef } from './edits.js';
 import { STANDARD_FONTS } from './pdf.js';
@@ -285,7 +287,9 @@ export async function openPdf(bytes, { password = null, ...limits } = {}) {
   const doc = new PdfDocument(bytes, { ...PDF_LIMITS, ...limits });
   try {
     await doc.load(password);
+    joinResources(doc);
     await prepareLayers(doc);
+    await prepareClean(doc);
     await prepareUsage(doc);
   } catch (err) {
     if (err instanceof InflateError) throw new PdfError(err.reason === 'too-big' ? err.message : t('O PDF está corrompido.'));
@@ -659,7 +663,7 @@ class PdfDocument {
   readPages() {
     const pages = [];
     const seen = new Set();
-    const walk = (ref, inherited, depth) => {
+    const walk = (ref, inherited, above, depth) => {
       if (depth > 64 || pages.length >= this.limits.maxPages) {
         if (pages.length >= this.limits.maxPages) throw new PdfError(t('O PDF passa de {n} páginas.', { n: this.limits.maxPages }));
         return;
@@ -672,14 +676,15 @@ class PdfDocument {
       if (!(node instanceof PdfDict)) return;
       const attrs = { ...inherited };
       for (const key of INHERITED) if (node.has(key)) attrs[key] = node.get(key);
+      const lists = node.has('Resources') ? [node.get('Resources'), ...above] : above; // as de todos os nós (pdf-layers.js)
       const kids = this.resolve(node.get('Kids'));
       if (Array.isArray(kids) && !isName(node.get('Type'), 'Page')) {
-        for (const kid of kids) walk(kid, attrs, depth + 1);
+        for (const kid of kids) walk(kid, attrs, lists, depth + 1);
       } else {
-        pages.push({ ...this.pageInfo(node, attrs), ref: ref instanceof PdfRef ? ref : null });
+        pages.push({ ...this.pageInfo(node, attrs), lists, ref: ref instanceof PdfRef ? ref : null });
       }
     };
-    walk(this.catalog().get('Pages'), {}, 0);
+    walk(this.catalog().get('Pages'), {}, [], 0);
     return pages;
   }
 
@@ -820,7 +825,7 @@ class PdfDocument {
 
 // Chaves que não vão para o PDF novo, em qualquer objeto copiado: metadados, ações e estrutura.
 // /OC (a camada de uma imagem ou formulário) também sai: sem a tabela de camadas, ela não tem mais efeito.
-export const DROPPED_KEYS = new Set(['Metadata', 'PieceInfo', 'AA', 'OpenAction', 'JS', 'JavaScript', 'StructParent', 'StructParents', 'Parent', 'Annots', 'Thumb', 'OCProperties', 'OC', 'AF']);
+export const DROPPED_KEYS = new Set(['Metadata', 'PieceInfo', 'AA', 'OpenAction', 'JS', 'JavaScript', 'StructParent', 'StructParents', 'Parent', 'Annots', 'Thumb', 'OCProperties', 'OC', 'AF', 'Alt', 'ActualText', 'E']);
 
 // Dicionários de recursos por nome (/Font << /F1 ... >>, /XObject << /Im0 ... >>): as chaves são nomes livres
 // escolhidos pelo programa que gerou o PDF, então nenhuma delas é descartada (uma imagem pode se chamar /JS).
@@ -904,6 +909,8 @@ function pageResources(doc, index, own, marks) {
  *   pages: por página, {mediaBox, cropBox, rotate, resources, contents, group}, também em partes.
  */
 export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts, whole = false } = {}) {
+  // Nem numa prévia: a cópia mostraria a camada oculta que não deu para separar.
+  if (indices.some((index) => doc.layers?.doubt.has(index))) throw new PdfError(t('Não deu para separar as camadas ocultas desta página.'));
   const drawings = new Map(indices.map((index) => [index, flattenAnnotations(doc, doc.pages[index], fill)]));
   const changed = (index) => Boolean(drawings.get(index).length || ocr?.get(index)?.words?.length || edits?.get(index)?.edits?.length);
   // As listas de recursos escritas junto da página são só dela: levam só os nomes que ela chama. Uma lista que é um
@@ -986,6 +993,9 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts, whol
     return { ref: local.get(ref.num) };
   };
 
+  // Objetos com nomes livres (uma fonte pode se chamar /E, e uma letra, /JS), que não são chaves a tirar.
+  const freeNames = new Set();
+
   // As entradas de um dicionário que vão para a cópia. O que o próprio app cria (as edições) vai inteiro.
   let own = false;
   const entriesOf = (dict, names, role) => {
@@ -997,7 +1007,7 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts, whol
     out.push('<<');
     for (const [key, item] of entries) {
       out.push(formatName(key), ' ');
-      write(item, out, false, NAME_MAPS.has(key) ? key : null);
+      write(item, out, false, NAME_MAPS.has(key) || key === 'CharProcs' ? key : null);
       out.push(' ');
     }
     out.push('>>');
@@ -1016,7 +1026,10 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts, whol
       while (doc.object(target.num) instanceof PdfRef && doc.resolve(target) !== null) target = doc.object(target.num);
       const final = doc.resolve(value);
       if (final === null || (marks && isStray(marks, final))) out.push('null');
-      else out.push(refTo(target));
+      else {
+        if (names) freeNames.add(target.num);
+        out.push(refTo(target));
+      }
     } else if (value instanceof PdfName) out.push(formatName(value.value));
     else if (value instanceof PdfString) out.push(formatString(value.bytes));
     else if (typeof value === 'number') out.push(formatNumber(value));
@@ -1062,11 +1075,12 @@ export function copyPages(doc, indices, { replace, ocr, edits, fill, fonts, whol
     const userUnit = validUserUnit(doc.resolve(page.node.get('UserUnit')));
     let resources = lists.get(index);
     const visible = doc.layers?.contents.get(index); // conteúdo refeito sem as camadas ocultas
+    const trimmed = doc.clean?.contents.get(index); // e, depois, sem o que a página não mostra
     // /Contents é um stream, uma lista deles ou uma referência a uma lista. Só streams vão para a cópia: qualquer
     // outra coisa na lista (um dicionário, uma referência quebrada) deixaria o PDF gerado inválido.
     const original = doc.resolve(page.node.get('Contents'));
-    const parts = visible ? [visible] : (Array.isArray(original) ? original : [page.node.get('Contents')])
-      .filter((item) => doc.resolve(item) instanceof PdfStream);
+    const parts = trimmed ?? (visible ? [visible] : (Array.isArray(original) ? original : [page.node.get('Contents')])
+      .filter((item) => doc.resolve(item) instanceof PdfStream));
     let contents = null;
 
     if (changed(index)) {
@@ -1145,9 +1159,9 @@ ${ocrLayer(words, { box: page.crop ?? page.media, rotate: (page.rotate + rotatio
   }
   while (queue.length) {
     const num = queue.shift();
-    // O conteúdo sem camadas ocultas vence a versão comprimida (que seria do conteúdo original).
+    // A versão comprimida é feita da que já está limpa (pdf-compress.js).
     const original = doc.object(num);
-    objects[local.get(num)] = write(doc.layers?.streams.get(original) ?? replace?.get(num) ?? original, [], true, null, marks?.roles.get(original));
+    objects[local.get(num)] = write(replace?.get(num) ?? (original instanceof PdfStream ? current(doc, original) : original), [], true, freeNames.has(num) ? 'names' : null, marks?.roles.get(original));
   }
   return { objects, pages };
 }

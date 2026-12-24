@@ -4,6 +4,7 @@
 // a página aparece como um cartão com o formato da folha e o número. No PDF novo, ela sai igual ao original.
 import { openPdf, copyPages, PdfError } from './pdf-reader.js';
 import { compressObjects, compressibleBytes } from './pdf-compress.js';
+import { decryptedFile } from './pdf-plain.js';
 import { buildPdf } from './pdf.js';
 import { t, plural } from './i18n.js';
 
@@ -18,6 +19,24 @@ const MAX_FILE = 200 * 1024 * 1024;
 
 let renderer; // pdf-render.js, com o PDF.js
 
+// Página com camadas que não dá para separar: nenhuma cópia a leva (copyPages).
+const layersInDoubt = (doc, index) => !!doc.layers?.doubt?.has(index);
+
+// De onde o PDF.js lê a página: do arquivo aberto ou, se ele veio com senha, da cópia decifrada (openPdfFile).
+const previewOf = (doc, index) => (doc.preview ? [doc.preview.bytes, doc.preview.at.get(index)] : [doc.bytes, index]);
+
+// O desenho de uma página do arquivo decifrado inteiro, com as camadas como estão nele. Ele só existe durante o desenho: sai da
+// memória, e o PDF.js o fecha, assim que este termina ou falha.
+async function drawDecrypted(doc, index, options) {
+  const { renderPdfPage, discard } = await renderer;
+  const key = {};
+  try {
+    return await renderPdfPage(key, decryptedFile(doc, index), 0, options);
+  } finally {
+    discard?.(key).catch(() => {});
+  }
+}
+
 /**
  * Desenha uma página do PDF. Devolve {canvas, real}: real = false quando saiu só o cartão;
  * missing = true quando uma imagem da página não deu para desenhar.
@@ -31,10 +50,11 @@ export async function drawPdfPage(doc, page, options) {
     renderer ??= import('./pdf-render.js');
     const { renderPdfPage } = await renderer;
     const filled = filledPage(doc, page.index);
-    const canvas = filled
-      ? await renderPdfPage(filled, filled.bytes, 0, options)
-      : await renderPdfPage(doc, doc.previewBytes ?? doc.bytes, page.index, options);
-    const whole = canvas.missing ? await drawWithoutAbsent(doc, page.index, !!filled || !!doc.previewBytes, options) : null;
+    const doubt = layersInDoubt(doc, page.index);
+    const canvas = filled ? await renderPdfPage(filled, filled.bytes, 0, options)
+      : doubt && doc.security ? await drawDecrypted(doc, page.index, options)
+      : await renderPdfPage(doc, ...previewOf(doc, page.index), options);
+    const whole = canvas.missing ? await drawWithoutAbsent(doc, page.index, !!filled || (!!doc.security && !doubt), options) : null;
     if (whole) canvas.width = canvas.height = 0;
     return { canvas: whole ?? canvas, real: true, missing: !whole && !!canvas.missing };
   } catch (err) {
@@ -74,7 +94,7 @@ function filledPage(doc, index) {
   const form = doc.form;
   if (!form?.fillable) return null;
   // Com senha, a cópia decifrada da prévia já leva os campos desenhados de novo: só os preenchidos no app pedem outra.
-  if (doc.previewBytes && !form.hasValues(index)) return null;
+  if (doc.security && !layersInDoubt(doc, index) && !form.hasValues(index)) return null;
   if (!filledCopies.has(doc)) filledCopies.set(doc, new Map());
   const copies = filledCopies.get(doc);
   const version = form.pageVersion(index);
@@ -169,14 +189,32 @@ export async function pdfTextBoxes(bytes, indices) {
  * @param {number} index
  */
 export async function pdfPageTextItems(doc, index, options) {
+  // Camada oculta que não deu para separar: o texto do arquivo a traria. A página conta como escaneada, e o OCR lê a imagem.
+  if (layersInDoubt(doc, index)) return { items: [], width: doc.pages[index].width, height: doc.pages[index].height };
   renderer ??= import('./pdf-render.js');
   try {
-    const { pageTextItems } = await renderer;
-    return await pageTextItems(doc, doc.previewBytes ?? doc.bytes, index, options);
+    const { pageTextItems, release } = await renderer;
+    const copy = visibleCopy(doc, index);
+    if (!copy) return await pageTextItems(doc, ...previewOf(doc, index), options);
+    try {
+      return await pageTextItems(copy, copy.bytes, 0, options);
+    } finally {
+      release(copy);
+    }
   } catch (err) {
     renderer = undefined;
     throw err;
   }
+}
+
+// Página de que alguma coisa não vai para o PDF novo (camada oculta, texto fora da área visível): o texto é lido de uma
+// cópia só dela, montada como ele, e não do arquivo original.
+function visibleCopy(doc, index) {
+  if (doc.security || !doc.clean) return null; // a prévia do PDF com senha já é a cópia
+  const changed = (stream) => stream.dict.get('Subtype')?.value !== 'Image' && (doc.layers?.streams.has(stream) || doc.clean.streams.has(stream));
+  if (!doc.clean.contents.has(index) && !doc.layers?.contents.has(index) && !doc.usage?.drawn[index]?.some(changed)) return null;
+  const copy = copyPages(doc, [index], { fill: safeFill(doc), whole: true });
+  return { bytes: buildPdf([{ copy: { source: copy, page: copy.pages.get(index) } }]) };
 }
 
 // Libera a memória dos PDFs abertos no PDF.js (ao limpar a lista).
@@ -209,10 +247,10 @@ export async function openPdfFile(file, password = null) {
   }
   if (doc.security) {
     // O PDF.js desenha uma cópia já decifrada, com as mesmas páginas que vão para o PDF novo: assim a senha não
-    // precisa ficar guardada para as miniaturas.
-    const all = doc.pages.map((_, index) => index);
-    const copy = copyPages(doc, all, { fill: safeFill(doc), whole: true });
-    doc.previewBytes = buildPdf(all.map((index) => ({ copy: { source: copy, page: copy.pages.get(index) } })));
+    // precisa ficar guardada para as miniaturas. A página com camadas que não dá para separar fica de fora (drawDecrypted).
+    const all = [...doc.pages.keys()].filter((index) => !layersInDoubt(doc, index));
+    const copy = all.length ? copyPages(doc, all, { fill: safeFill(doc), whole: true }) : null;
+    doc.preview = copy && { at: new Map(all.map((index, i) => [index, i])), bytes: buildPdf(all.map((index) => ({ copy: { source: copy, page: copy.pages.get(index) } }))) };
   }
   if (doc.isSigned()) {
     // Com senha, o app sempre monta um PDF novo (pdf-append.js não acrescenta em arquivo cifrado).

@@ -6,7 +6,7 @@
 // As páginas não são desenhadas: o conteúdo é lido (pdf-usage.js) acompanhando a posição (cm, Matrix) e os recortes
 // (W, W*, BBox, CropBox e MediaBox). Recorte que não é um retângulo reto, máscara, transparência total, padrão e texto
 // usado como recorte contam como dúvida. O mesmo objeto é reconhecido pelos bytes, porque pode estar gravado mais de uma vez.
-import { PdfDict, PdfName, PdfStream, isName } from './pdf-reader.js';
+import { PdfDict, PdfName, PdfStream, PdfString, DROPPED_KEYS, isName } from './pdf-reader.js';
 import { readContent, numberAt, decodeContent, pageContents, flattenAnnotations, current, conflicting, breather, sameBytes } from './pdf-usage.js';
 
 const HUGE = 1e9;
@@ -22,24 +22,24 @@ const HIDDEN_TEXT = 3; // a partir deste modo (Tr), o texto não aparece ou vira
 
 // ---------- Contas ----------
 
-const times = (m, n) => [
+export const times = (m, n) => [
   m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3], m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3],
   m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5]];
-const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-function inverse([a, b, c, d, e, f]) {
+export const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+export function inverse([a, b, c, d, e, f]) {
   const det = a * d - b * c;
   if (!(Math.abs(det) > 1e-12)) return null;
   return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
 }
 const boundsOf = (points) => points.reduce(([x0, y0, x1, y1], [x, y]) => (
   [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y)]), [Infinity, Infinity, -Infinity, -Infinity]);
-const mapRect = ([x0, y0, x1, y1], m) => boundsOf([apply(m, x0, y0), apply(m, x1, y0), apply(m, x0, y1), apply(m, x1, y1)]);
-const cross = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+export const mapRect = ([x0, y0, x1, y1], m) => boundsOf([apply(m, x0, y0), apply(m, x1, y0), apply(m, x0, y1), apply(m, x1, y1)]);
+export const cross = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])];
 const isEmpty = (r) => !(r[2] > r[0] && r[3] > r[1]);
 const holds = (outer, inner, dx, dy) => (
   outer[0] <= inner[0] + dx && outer[1] <= inner[1] + dy && outer[2] >= inner[2] - dx && outer[3] >= inner[3] - dy);
 // Um retângulo reto continua reto: sem giro, ou com giro de 90 graus.
-function isStraight([a, b, c, d]) {
+export function isStraight([a, b, c, d]) {
   const size = Math.max(Math.abs(a), Math.abs(b), Math.abs(c), Math.abs(d)) * 1e-4;
   return (Math.abs(b) <= size && Math.abs(c) <= size) || (Math.abs(a) <= size && Math.abs(d) <= size);
 }
@@ -65,6 +65,9 @@ class Registry {
     this.known = new WeakMap(); // bytes → número
     this.sizes = new Map(); // tamanho → [bytes, número]
     this.count = 0;
+    this.first = new Map(); // número → os primeiros bytes com ele
+    this.hashes = new WeakMap();
+    this.followed = new Map(); // versões já incluídas, por documento
   }
 
   /** @param {boolean} [add] falso: só procura, e devolve -1 se os bytes não são conhecidos */
@@ -77,7 +80,27 @@ class Registry {
     return this.known.get(data);
   }
 
+  /** As versões que a limpeza do documento fez (pdf-trim.js e pdf-images.js) contam como os objetos de onde vieram. */
+  follow(doc) {
+    const made = doc.clean?.made;
+    if (!made || this.followed.get(doc) === made.size) return;
+    for (const [data, original] of made) this.alias(data, original);
+    this.followed.set(doc, made.size);
+  }
+
+  /** Um resumo dos bytes, igual nas versões do mesmo objeto. */
+  hash(data) {
+    const base = this.first.get(this.id(data, false)) ?? data;
+    if (!this.hashes.has(base)) {
+      let hash = base.length;
+      for (let i = 0; i < base.length; i++) hash = Math.imul(hash ^ base[i], 16777619);
+      this.hashes.set(base, hash >>> 0);
+    }
+    return this.hashes.get(base);
+  }
+
   set(data, id) {
+    if (!this.first.has(id)) this.first.set(id, data);
     this.known.set(data, id);
     if (!this.sizes.has(data.length)) this.sizes.set(data.length, []);
     this.sizes.get(data.length).push([data, id]);
@@ -95,6 +118,7 @@ const listOf = (value) => (value instanceof PdfDict ? value : null);
 class Viewer {
   constructor(doc, registry, add) {
     this.doc = doc;
+    this.registry = registry;
     this.id = (stream) => registry.id(current(doc, stream).data, add);
     this.budget = { left: doc.limits.maxDecoded ?? 1024 * 1024 * 1024 };
     this.blocks = new Map(); // conteúdo → o que ele desenha, por lista de recursos
@@ -109,6 +133,23 @@ class Viewer {
       if (map instanceof PdfDict && map.has(name)) return this.doc.resolve(map.get(name));
     }
     return null;
+  }
+
+  // Resumo de um valor com tudo o que ele alcança (gradiente, função, cor), sem o que muda na cópia.
+  digest(value, depth = 0) {
+    const item = this.doc.resolve(value);
+    if (depth > 12) return 0;
+    if (typeof item === 'number') return mix(1, Math.round(item * 1e4));
+    const text = (string, start) => [...string].reduce((hash, char) => mix(hash, char.charCodeAt(0)), start);
+    if (item instanceof PdfName) return text(item.value, 2);
+    if (item instanceof PdfString) return item.bytes.reduce(mix, 3);
+    if (Array.isArray(item)) return item.reduce((hash, each) => mix(hash, this.digest(each, depth + 1)), 4);
+    const dict = item instanceof PdfStream ? item.dict : item;
+    if (!(dict instanceof PdfDict)) return Number(item === true);
+    const skip = item instanceof PdfStream ? ['Length', 'Filter', 'DecodeParms', 'DL', 'Resources'] : ['Resources'];
+    const keys = [...dict.keys()].filter((key) => !DROPPED_KEYS.has(key) && !skip.includes(key)).sort();
+    return keys.reduce((hash, key) => mix(text(key, hash), this.digest(dict.get(key), depth + 1)),
+      item instanceof PdfStream ? mix(5, this.registry.hash(current(this.doc, item).data)) : 5);
   }
 
   /**
@@ -134,7 +175,7 @@ class Viewer {
       all[ends[i] - 1] = 10;
     });
 
-    let state = { ctm: IDENTITY, upper: ALL, sure: ALL, clip: 0, mode: 0, masked: false, clear: false, hazy: false };
+    let state = { ctm: IDENTITY, upper: ALL, sure: ALL, clip: 0, mode: 0, masked: false, clear: false, clearLine: false, hazy: false };
     const stack = [];
     let path = []; // pontos do caminho, já na posição
     let shape = 0; // resumo do caminho, para saber se dois recortes são iguais
@@ -146,17 +187,19 @@ class Viewer {
     const places = [];
     const parts = [];
     let part = null;
+    let serial = 0; // a ordem de um gs ou ET no conteúdo: não muda quando a limpeza tira um desenho
     const enter = () => { // o stream seguinte começa: guarda a posição e o recorte de agora
-      const doubt = state.masked || state.clear;
+      const doubt = state.masked || state.clear || state.clearLine;
       const look = state.mode >= HIDDEN_TEXT ? mix(1, state.mode) : 0;
       part = { stream: streams[parts.length], ...state, sure: doubt ? null : state.sure, hazy: state.hazy || doubt, paints: false, look };
       parts.push(part);
+      serial = 0;
     };
     enter();
     const add = (kind, stream, extra = {}) => {
       if (places.length >= MAX_PLACES) throw new Error('desenhos demais');
       // Máscara, transparência total, padrão e texto como recorte: não dá para saber o que aparece (hazy).
-      const doubt = state.masked || state.clear || !!extra.doubt || (kind === 'form' && state.mode >= HIDDEN_TEXT);
+      const doubt = state.masked || state.clear || !!extra.doubt || (kind === 'form' && (state.mode >= HIDDEN_TEXT || state.clearLine));
       places.push({
         kind, stream, lists, ...state, sure: doubt ? null : state.sure, hazy: state.hazy || (doubt && !(kind === 'letter' && !state.masked && !state.clear)),
         matrix: IDENTITY, ...extra, part: parts.length - 1,
@@ -188,7 +231,8 @@ class Viewer {
       if (hides || part.look) {
         const group = mask instanceof PdfDict ? doc.resolve(mask.get('G')) : null;
         const kind = mask instanceof PdfDict ? 2 + Number(isName(doc.resolve(mask.get('S')), 'Luminosity')) : Number(mask instanceof PdfName);
-        part.look = [at, kind, group instanceof PdfStream ? this.id(group) : 0, ...alphas.map((alpha) => (typeof alpha === 'number' ? Number(alpha < CLEAR) : 2))].reduce(mix, part.look);
+        const rest = mask instanceof PdfDict ? ['BC', 'TR'].map((key) => (mask.has(key) ? this.digest(mask.get(key)) : 0)) : [];
+        part.look = [at, kind, ...rest, group instanceof PdfStream ? this.id(group) : 0, ...alphas.map((alpha) => (typeof alpha === 'number' ? Number(alpha < CLEAR) : 2))].reduce(mix, part.look);
       }
       if (mask instanceof PdfDict) {
         state = { ...state, masked: true };
@@ -196,11 +240,13 @@ class Viewer {
         if (group instanceof PdfStream) add('form', group, { doubt: true });
       } else if (mask instanceof PdfName) state = { ...state, masked: false };
       if (typeof alphas[0] === 'number') state = { ...state, clear: alphas[0] < CLEAR };
+      if (typeof alphas[1] === 'number') state = { ...state, clearLine: alphas[1] < CLEAR };
     };
     const setPattern = (name) => {
       const value = this.find('Pattern', name, lists);
       if (value instanceof PdfStream) return add('form', value, { doubt: true });
       const shading = value instanceof PdfDict ? doc.resolve(value.get('Shading')) : null;
+      if (shading) part.look = mix(part.look, this.digest(shading));
       if (shading instanceof PdfStream) add('mesh', shading, { doubt: true });
       const extra = value instanceof PdfDict ? doc.resolve(doc.resolve(value.get('ExtGState'))?.get?.('SMask')) : null;
       const group = extra instanceof PdfDict ? doc.resolve(extra.get('G')) : null;
@@ -258,15 +304,16 @@ class Viewer {
         case 'sh': {
           part.paints = true;
           const shading = names.length ? this.find('Shading', names.at(-1), lists) : null;
+          if (shading) part.look = mix(part.look, this.digest(shading)); // o mesmo conteúdo, com outro gradiente
           if (shading instanceof PdfStream) add('mesh', shading, { doubt: true });
           break;
         }
         case 'Tr': state = { ...state, mode: n(0) }; break; // o q guarda, e o Q devolve
         case 'ET': // o texto virou recorte
-          if (textClip || state.mode >= 4) state = { ...state, sure: null, hazy: true, clip: mix(state.clip, at) };
+          if (textClip || state.mode >= 4) state = { ...state, sure: null, hazy: true, clip: mix(state.clip, ++serial) };
           textClip = false;
           break;
-        case 'gs': if (names.length) setState(names.at(-1), at - (ends[parts.length - 2] ?? 0)); break;
+        case 'gs': if (names.length) setState(names.at(-1), ++serial); break;
         case 'Tf': if (names.length) setFont(names.at(-1)); break;
         case 'scn': case 'SCN': if (names.length) setPattern(names.at(-1)); break;
         case 'Do': {
@@ -497,6 +544,7 @@ export async function partlyShown(kept, hidden, versions = []) {
   const { registry } = origin;
   origin.viewer ??= new Viewer(hidden.doc, registry, true);
   const other = kept.doc === hidden.doc ? origin.viewer : new Viewer(kept.doc, registry, false);
+  registry.follow(hidden.doc);
   for (const [data, original] of versions) registry.alias(data, original);
 
   // Quais páginas dividem alguma coisa: só elas são lidas com a posição.

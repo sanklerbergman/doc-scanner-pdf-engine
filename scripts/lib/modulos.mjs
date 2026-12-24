@@ -53,18 +53,25 @@ export function loadedWith(modules, name, seen = new Set()) {
 /** Os módulos carregados só quando a pessoa usa alguma coisa. */
 export const lazyRoots = (modules) => [...new Set(Object.values(modules).flatMap(({ lazy }) => Object.keys(lazy)))].filter((name) => modules[name]).sort();
 
-// Cada módulo novo que uma aba aberta na versão anterior baixa, com os módulos que ele usa e que ela pode ter antigos.
+// Cada módulo novo que uma aba aberta na versão anterior baixa, com os módulos que ele usa e que ela já tem antigos.
 function* meetings(before, now) {
   const opening = new Set(before.opening);
-  const groups = lazyRoots(before.modules).map((name) => loadedWith(before.modules, name)); // o que cada uso já trouxe
+  const old = lazyRoots(before.modules);
   const seen = new Set();
-  for (const root of lazyRoots(now)) {
-    for (const name of loadedWith(now, root)) {
-      if (opening.has(name) || seen.has(name)) continue; // a aba já tem o antigo, e não baixa o novo
-      seen.add(name);
+  // O que a aba já tem: a abertura, e o que um uso trouxe. Vários usos não acusam mais do que cada um: só deixam menos a baixar.
+  for (const had of [opening, ...old.map((name) => new Set([...opening, ...loadedWith(before.modules, name)]))]) {
+    // Baixa só o que falta nela, a partir do que os módulos antigos carregam e, depois, do que os novos pedem.
+    const queue = [...old];
+    const got = new Set();
+    while (queue.length) {
+      const name = queue.pop();
+      if (!now[name] || had.has(name) || got.has(name)) continue;
+      got.add(name);
       for (const from of new Set([...Object.keys(now[name].imports), ...Object.keys(now[name].lazy)])) {
-        // O antigo pode estar na aba sem que este módulo esteja: na abertura, ou por outro uso.
-        if (before.modules[from] && (opening.has(from) || groups.some((group) => group.has(from) && !group.has(name)))) yield [name, from];
+        queue.push(from);
+        if (!had.has(from) || seen.has(`${name} ${from}`)) continue;
+        seen.add(`${name} ${from}`);
+        yield [name, from];
       }
     }
   }
