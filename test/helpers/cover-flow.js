@@ -273,7 +273,7 @@ export const KEEP = {
 };
 export const NOTE = { pdf: /sair como imagem/, scan: /sair como imagem/, photo: /^$/, word: /^$/ }; // em foto e Word, só o aviso à vista (#81)
 /** Se o app reconheceu que uma edição tapou conteúdo da página. */
-export const recognized = (page) => !!page.cover?.value;
+export const recognized = (page) => !!page.cover?.value?.noticed;
 
 export const turned = ({ x0, y0, x1, y1, ...rest }) => ({ ...rest, x0: 1 - y1, y0: x0, x1: 1 - y0, y1: x1 }); // 90° no sentido horário
 /** O "Copiar texto" da tela cheia. */

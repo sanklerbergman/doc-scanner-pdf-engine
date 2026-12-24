@@ -54,11 +54,12 @@ Dá para conferir: F12 → aba **Rede** enquanto gera um PDF. As únicas requisi
 - O que outro programa só cobriu com um desenho continua no arquivo, mesmo sem aparecer na tela. Para tirar, use a Tarja nessa página: ela sai como imagem.
 - A parte de uma imagem escondida por um recorte de dentro da página (e não pela borda dela) também continua no arquivo. A saída é a mesma: a Tarja nessa página.
 - Dado que alguém escondeu de propósito dentro do arquivo, a linha de pontos de uma imagem encostada na borda cortada e a parte de fora de uma letra podem continuar no arquivo. A saída é a Tarja nessa página.
-- Uma página com fundo de imagem repetido e cortado na borda, comum em PDF feito pelo navegador, pode sair como imagem, sem texto selecionável. O OCR, nos ajustes, devolve a busca.
+- Uma página com fundo de imagem repetido e cortado na borda, comum em PDF feito pelo navegador, pode sair como imagem, sem texto selecionável. O OCR, nos ajustes, costuma devolver a busca, mas pode não ler o texto que está sobre um fundo com desenho.
 - Num texto que atravessa a borda da página, fica a letra que aparece, ainda que só em parte. Na foto em JPEG que atravessa a borda, os quadradinhos cortados por ela (de 8 a 16 pontos) são refeitos; o resto da foto não muda.
 - O aviso do texto que não aparece reconhece o texto invisível, o transparente e o da cor do fundo liso em que ele está. Sobre uma foto ou um degradê, o app não tem como saber e não avisa.
 - A tarja não alcança cópias do documento que já existem (o arquivo original, um e-mail enviado antes).
 - Tarja sobre imagem, em Word ou em foto: ainda não garantimos que ela esconda tudo quando está justa demais. Deixe em volta do dado uma margem com quatro vezes a altura das letras dele e, se ele for sensível, não compartilhe esse PDF por enquanto.
+- Em foto e em imagem do Word, o texto embaixo de uma assinatura em PNG com fundo transparente ou de um desenho feito no app pode ficar com falhas, e com traços muito juntos (uns 3 pontos entre um e outro) pode não dar para ler: o app avisa no resultado. Com a assinatura em PNG, isso foi medido no Chrome e no Firefox, com uma fonte só; o Safari e outras fontes não foram medidos.
 - A assinatura sai no nível básico (PAdES B-B), com a hora do relógio do aparelho: carimbo do tempo e dados de revogação exigem rede.
 
 Achou uma falha de segurança? Veja [SECURITY.md](SECURITY.md).

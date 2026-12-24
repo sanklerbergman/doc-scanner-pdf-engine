@@ -625,7 +625,7 @@ export function paintEdits(ctx, edits, page, area = { x: 0, y: 0, width: ctx.can
     if (!(size.w > 0 && size.h > 0)) continue;
     ctx.save();
     ctx.setTransform(...multiply(scale, matrix));
-    type.paint(ctx, edit, size);
+    type.paint(ctx, edit, area.soft ? { ...size, soft: multiply(scale, matrix) } : size); // soft: a medida do que se tapa
     ctx.restore();
   }
 }

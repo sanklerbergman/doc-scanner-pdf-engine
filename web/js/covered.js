@@ -12,7 +12,7 @@
 // O que vem embaixo é a página e, também, cada edição e cada texto de tarja feitos antes (na ordem da #52).
 //
 // Sem DOM além do canvas, que chega por make (os testes usam um de mentira).
-import { stackLayers, redactEdits, paintEdits } from './edits.js';
+import { stackLayers, redactEdits, paintEdits, coversOf } from './edits.js';
 import { redactionColor } from './redact.js';
 import { replacementEdits } from './edit-text.js';
 import { textWidth } from './fonts.js';
@@ -43,9 +43,19 @@ const TEXT_INK = 1; // pontos quadrados de tinta sob as letras do Editar, numa j
 const TEXT_WINDOW = 8;
 const LETTER_BLIND = 0.3; // parte da caixa de uma letra que não se vê
 const LETTER_TEXT = 0.15;
+const OPAQUE = 5; // passa isto ou menos, de 0 a 255: não se vê nada do que está embaixo
+const THICK = 4; // janela, em pontos, quase toda cega: ali a edição tapa mesmo, e não é traço fino
+const RIM = 2; // pontos: a beira do que foi tapado, que leva a cor de fora (hideCovered)
+const MARGIN = 20; // pixels da imagem como foi gravada: em volta da tarja, o que não dá cor a nada (hideCovered)
+// O que cada ponto do desenho medido é para quem tira o que foi tapado (blindOf). SEEN: dá para ver. SHUT: não dá, e nada
+// passa. DIM: não dá, mas a edição deixa passar um pouco da cor. SEAM: não dá, na borda suavizada do que é opaco. BESIDE: dá
+// para ver, mas está colado ao que não se vê, e em parte embaixo. APART: dá para ver, mas não dá cor a nada, por
+// estar sob uma tarja ou nessa margem (hideCovered).
+const [SEEN, SHUT, DIM, SEAM, BESIDE, APART] = [0, 1, 2, 3, 4, 5];
 
 // Marcas de leitura não são conteúdo a guardar quando algo as tapa.
 const MARKS = new Set(['highlight', 'underline', 'strike', 'rect']);
+const PENS = new Set(['image', 'ink', 'arrow', 'check', 'cross', 'underline', 'strike', 'rubric']); // as que entram em rough
 
 const newCanvas = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
 const contextOf = (canvas) => canvas.getContext('2d', { willReadFrequently: true });
@@ -400,6 +410,10 @@ function hits(d, { w, h, s, blind, text, letters = [], frame = null }) {
  *   opaca ou um texto pega vale como tapado
  * @param {boolean} [options.smooth] foto, página escaneada ou Word: a cor que muda aos poucos (SPAN) também é conteúdo. Na
  *   página de PDF com texto, por causa de uma sombra, ela perderia o texto selecionável
+ * @param {Array<{x0: number, y0: number, x1: number, y1: number}> | null} [options.always] em foto e Word, onde há foto ou
+ *   imagem, de 0 a 1 (#81): ali o que não se vê sai sempre, e a medida do conteúdo só decide o aviso (noticed)
+ * @param {boolean} [options.photo] a página é uma foto: o que está sob uma edição grossa conta também para o OCR. Fora dela, a
+ *   imagem fica como está sob o texto fino de "em todas as páginas" que não esconde nada dela (spare)
  * @param {(width: number, height: number) => HTMLCanvasElement} [options.make]
  * @param {() => Promise<void>} [options.pause] entre um pedaço e outro da conta: a tela continua respondendo
  * @returns {Promise<Cover | null>} null: nada foi tapado
@@ -413,11 +427,26 @@ function hits(d, { w, h, s, blind, text, letters = [], frame = null }) {
  *   caixa (de 0 a 1 nela), de 0 a 1
  * @property {(key: number | null, box: {x0: number, y0: number, x1: number, y1: number}) => number} shareOf o mesmo, só
  *   do que está na chave de patches
+ * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => boolean} hides há na caixa algum ponto que não se vê
+ * @property {(x: number, y: number) => number} blindAt num ponto do desenho medido: SEEN, SHUT, DIM, SEAM ou BESIDE
+ * @property {(box: {x0: number, y0: number, x1: number, y1: number}) => Uint8Array} blindIn o mesmo na caixa inteira: iguais, a
+ *   imagem que está nela perde os mesmos pontos
+ * @property {(x: number, y: number) => number} thickAt num ponto dele: 1, está sob uma edição grossa ou tinha conteúdo
+ * @property {number} scale pixels do desenho medido por ponto da página
+ * @property {boolean} noticed o que foi tapado tinha conteúdo: é o que a pessoa ouve no aviso
+ * @property {boolean} quiet nenhum conteúdo tapado, só pontos de foto ou de imagem que não se veem: eles saem dos pixels
+ *   (hideCovered), e as edições seguem como estão
+ * @property {Set<number>} rough as imagens e os traços do Editar com conteúdo de foto ou de imagem do Word na beira do que tapam, pela posição
+ * @property {Map<number, object>} under imagem do Editar sob outra edição, sem conteúdo reconhecido: o que hideCovered pede
+ *   para tirar dela esses pontos (hideImages, em page-cover.js), por place
+ * @property {object[]} bars as tarjas que apagam a página (em under, a imagem), de 0 a 1 na página: o que está sob elas não dá
+ *   cor a nada
+ * @property {boolean} thick alguma parte da página está sob uma edição grossa ou tinha conteúdo
  *
- * @typedef {{x: number, y: number, picture: (wipe: boolean, plain?: boolean) => HTMLCanvasElement}} Patch em pixels do desenho medido.
+ * @typedef {{x: number, y: number, picture: (wipe: boolean) => HTMLCanvasElement}} Patch em pixels do desenho medido.
  *   picture: a cor do fundo nos pontos cegos e, com wipe, também no que o texto do Editar tapou (para o OCR)
  */
-export async function findCovered({ base, page, edits, redactions = [], letters = [], uncertain = false, smooth = false, make = newCanvas, pause = async () => {} }) {
+export async function findCovered({ base, page, edits, redactions = [], letters = [], uncertain = false, smooth = false, always = null, photo = false, make = newCanvas, pause = async () => {} }) {
   if (!edits?.length) return null;
   const [w, h] = [base.width, base.height];
   const s = w / page.width;
@@ -427,11 +456,17 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
   const clear = new Uint8Array(w * h).fill(255); // o quanto passa pelas edições de cima
   const text = new Uint8Array(w * h);
   const found = new Map();
+  const under = new Map();
+  const plates = []; // a caixa de cada imagem do Editar de cima, em pontos do desenho (blindOf)
+  let noticed = false;
+  const light = (edit) => edit.everyPage && edit.type === 'text';
+  const firm = always && !photo && steps.some(light) ? new Uint8Array(w * h).fill(255) : null; // o clear sem o texto delas
+  const spot = (box) => ({ x0: Math.max(0, Math.floor(box.x0 * w)), y0: Math.max(0, Math.floor(box.y0 * h)), x1: Math.min(w, Math.ceil(box.x1 * w)), y1: Math.min(h, Math.ceil(box.y1 * h)) });
   const covers = (p) => clear[p] <= BLIND * 255 || text[p] > 0;
 
   // Um desenho embaixo do que já está em clear e text, um pedaço por vez: read(area) devolve os pixels do pedaço.
   const check = async (key, read, limit, { boxes = [], frame = null } = {}) => {
-    const region = boundsOf(limit, w, covers);
+    const region = around(boundsOf(limit, w, covers), always ? 1 : 0, w, h);
     if (!region) return;
     const [gw, gh] = [region.x1 - region.x0, region.y1 - region.y0];
     const room = Math.round(ROOM * s);
@@ -490,7 +525,18 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
       }
       if (!written && dark < 4 * s * s) hit = null;
     }
-    if (hit) found.set(key, { ...region, w: gw, h: gh, hit, blind: blindOf(region, w, clear) });
+    if (hit) noticed = true;
+    // Foto e imagem: sai também o que está sob uma edição grossa sem conteúdo reconhecido (#81).
+    if (always && (key === null ? photo : frame)) {
+      const more = thickOf(region, w, clear, s, frame ?? spot(always[0]));
+      if (frame && !hit) {
+        if (more) under.set(key, { ...region, w: gw, h: gh, hit: more, blind: blindOf(region, w, clear, plates, frame) });
+        return;
+      }
+      if (hit && more) more.forEach((v, q) => { if (v) hit[q] = 1; });
+      else hit ??= more;
+    }
+    if (hit) found.set(key, { ...region, w: gw, h: gh, hit, blind: blindOf(region, w, clear, plates) });
   };
 
   for (const edit of [...steps].reverse()) {
@@ -507,7 +553,7 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
       const both = ['#ffffff', '#000000'].map((color) => {
         ctx.fillStyle = color;
         ctx.fillRect(0, 0, aw, ah);
-        paintEdits(ctx, [edit], page, { x: -area.x0, y: -area.y0, width: w, height: h });
+        paintEdits(ctx, [edit], page, { x: -area.x0, y: -area.y0, width: w, height: h, soft: true });
         return ctx.getImageData(0, 0, aw, ah).data;
       });
       canvas.width = canvas.height = 0;
@@ -518,6 +564,7 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
         ? { x0: Math.ceil(edit.x0 * w), y0: Math.ceil(edit.y0 * h), x1: Math.floor(edit.x1 * w), y1: Math.floor(edit.y1 * h) } : null;
       await check(edit.place, draw, box, { frame });
     }
+    if (edit.type === 'image') plates.push({ x0: Math.floor(edit.x0 * w), y0: Math.floor(edit.y0 * h), x1: Math.ceil(edit.x1 * w), y1: Math.ceil(edit.y1 * h) });
     for (let ty = box.y0; ty < box.y1; ty += TILE) {
       for (let tx = box.x0; tx < box.x1; tx += TILE) {
         const area = { x0: tx, y0: ty, x1: Math.min(box.x1, tx + TILE), y1: Math.min(box.y1, ty + TILE) };
@@ -528,6 +575,7 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
             const pass = Math.max(white[q] - black[q], white[q + 1] - black[q + 1], white[q + 2] - black[q + 2], 0);
             if (pass >= 254) continue;
             clear[p] = (clear[p] * pass) / 255;
+            if (firm && !light(edit)) firm[p] = (firm[p] * pass) / 255;
             if (edit.type === 'text' && pass < 230) text[p] = 1;
           }
         }
@@ -538,15 +586,90 @@ export async function findCovered({ base, page, edits, redactions = [], letters 
   const ctx = contextOf(base);
   const whole = { x0: 0, y0: 0, x1: w, y1: h };
   await check(null, (area, rw, rh) => [ctx.getImageData(area.x0, area.y0, rw, rh).data], whole, { boxes: letters });
-  if (!found.size) return null;
-  // Tapada só uma edição, a página embaixo sai com os pontos cegos lisos do mesmo jeito.
+  if (firm) {
+    spare({ steps: steps.filter(light), areas: always.map(spot), page: found.get(null), clear, firm, text, w, h, s });
+    if (found.has(null)) found.get(null).blind = blindOf(found.get(null), w, clear, plates);
+  }
+  if (!found.size && !under.size && !always?.some((box) => boundsOf(spot(box), w, (p) => clear[p] <= BLIND * 255))) return null;
+  // Tapada só uma edição, ou só pontos de foto ou de imagem, a página embaixo sai com os pontos cegos lisos do mesmo jeito.
   if (!found.has(null)) {
-    const region = boundsOf(whole, w, covers);
+    const region = around(boundsOf(whole, w, covers), always ? 1 : 0, w, h);
     const [gw, gh] = [region.x1 - region.x0, region.y1 - region.y0];
-    found.set(null, { ...region, w: gw, h: gh, hit: new Uint8Array(gw * gh), blind: blindOf(region, w, clear) });
+    found.set(null, { ...region, w: gw, h: gh, hit: new Uint8Array(gw * gh), blind: blindOf(region, w, clear, plates) });
   }
   found.get(null).back = backdrop(ctx, found.get(null), s);
-  return coverOf(found, { w, h, make });
+  const rough = new Set(!always ? [] : steps.filter((edit) => PENS.has(edit.type) && roughRim(ctx, found.get(null), spot(edit), always.map(spot), s)).map((edit) => edit.place));
+  return coverOf(found, { w, h, s, make, noticed, under, rough, barsOf: (key) => (key === null ? redactions : coversOf(edits[key], redactions)) });
+}
+
+// Se há conteúdo de foto ou de imagem do Word (areas) na beira do que uma edição tapa, dentro da caixa dela.
+function roughRim(ctx, { x0, y0, w: gw, h: gh, blind }, box, areas, s) {
+  let count = 0;
+  for (const area of areas) {
+    const [a, b, c, d] = [Math.max(x0, box.x0, area.x0 + 1), Math.max(y0, box.y0, area.y0 + 1), Math.min(x0 + gw, box.x1, area.x1 - 1), Math.min(y0 + gh, box.y1, area.y1 - 1)];
+    if (c <= a || d <= b) continue;
+    const back = backdrop(ctx, { x0: a, y0: b, w: c - a, h: d - b }, s); // só com os pontos da foto ou da imagem: a folha em volta tem outra cor
+    for (let top = b; top < d; top += TILE) {
+      const { data } = ctx.getImageData(a, top, c - a, Math.min(TILE, d - top));
+      for (let y = top, q = 0; y < Math.min(d, top + TILE); y++) for (let x = a; x < c; x++, q += 4) {
+        if (blind[(y - y0) * gw + x - x0] !== BESIDE) continue;
+        const [colors, k] = back(x - a, y - b);
+        if (Math.max(Math.abs(data[q] - colors[k]), Math.abs(data[q + 1] - colors[k + 1]), Math.abs(data[q + 2] - colors[k + 2])) >= EDGE) count++;
+      }
+    }
+  }
+  return count >= MIN_INK * s * s;
+}
+
+// Numeração, cabeçalho e rodapé em letra fina não escondem a imagem do Word: ela fica como está embaixo deles, e as páginas
+// seguem com a mesma. Menos onde a letra cai sobre conteúdo da imagem (page.hit) ou é grossa: ali vale a regra das outras.
+function spare({ steps, areas, page, clear, firm, text, w, h, s }) {
+  const boxes = steps.map((edit) => ({ x0: Math.max(0, Math.floor(edit.x0 * w - 2 * s)), y0: Math.max(0, Math.floor(edit.y0 * h - 2 * s)), x1: Math.min(w, Math.ceil(edit.x1 * w + 2 * s)), y1: Math.min(h, Math.ceil(edit.y1 * h + 2 * s)) }))
+    .filter((box) => box.x1 > box.x0 && box.y1 > box.y0);
+  const own = (p) => (clear[p] <= BLIND * 255 || text[p] > 0) && firm[p] > BLIND * 255;
+  const onImage = (x, y) => areas.some((area) => x >= area.x0 && x < area.x1 && y >= area.y0 && y < area.y1);
+  const hides = (box) => {
+    const thick = thickOf(box, w, clear, s);
+    for (let y = box.y0, q = 0; y < box.y1; y++) {
+      for (let x = box.x0; x < box.x1; x++, q++) {
+        if (!own(y * w + x) || !onImage(x, y)) continue;
+        if (thick?.[q]) return true;
+        if (page && x >= page.x0 && x < page.x1 && y >= page.y0 && y < page.y1 && page.hit[(y - page.y0) * page.w + x - page.x0]) return true;
+      }
+    }
+    return false;
+  };
+  const kept = boxes.filter(hides);
+  for (const box of boxes) {
+    if (kept.includes(box)) continue;
+    for (let y = box.y0; y < box.y1; y++) {
+      for (let x = box.x0; x < box.x1; x++) if (!kept.some((k) => x >= k.x0 && x < k.x1 && y >= k.y0 && y < k.y1)) clear[y * w + x] = firm[y * w + x];
+    }
+  }
+}
+
+// Os pontos cegos sob uma edição grossa: numa janela de THICK pontos, a maior parte é cega. frame: só o que está dentro.
+function thickOf({ x0, y0, x1, y1 }, w, clear, s, frame) {
+  const side = Math.max(2, Math.round(THICK * s));
+  const step = Math.max(1, side >> 1);
+  const [gw, gh] = [x1 - x0, y1 - y0];
+  const [left, top, right, bottom] = frame ? [frame.x0 - x0, frame.y0 - y0, frame.x1 - x0, frame.y1 - y0] : [0, 0, gw, gh];
+  const blind = (x, y) => x >= left && x < right && y >= top && y < bottom && clear[(y0 + y) * w + x0 + x] <= BLIND * 255;
+  let out = null;
+  for (let ty = 0; ty < gh; ty += TILE) {
+    for (let tx = 0; tx < gw; tx += TILE) {
+      const [aw, ah] = [Math.min(gw - tx, TILE + side), Math.min(gh - ty, TILE + side)];
+      const count = sums(aw, ah, (p) => (blind(tx + (p % aw), ty + Math.floor(p / aw)) ? 1 : 0));
+      for (let y = 0; y < ah; y += step) {
+        for (let x = 0; x < aw; x += step) {
+          if (count(x, y, x + side, y + side) < COVER * side * side) continue;
+          out ??= new Uint8Array(gw * gh);
+          for (let v = y; v < Math.min(ah, y + side); v++) for (let u = x; u < Math.min(aw, x + side); u++) if (blind(tx + u, ty + v)) out[(ty + v) * gw + tx + u] = 1;
+        }
+      }
+    }
+  }
+  return out;
 }
 
 // A cor que muda aos poucos (foto desfocada, pele, radiografia): cada ponto quase não difere do vizinho, então vale a
@@ -636,11 +759,39 @@ function boundsOf(limit, w, test) {
   return x1 ? { x0, y0, x1, y1 } : null;
 }
 
-function blindOf({ x0, y0, x1, y1 }, w, clear) {
-  const out = new Uint8Array((x1 - x0) * (y1 - y0));
-  for (let y = y0, q = 0; y < y1; y++) for (let x = x0; x < x1; x++, q++) if (clear[y * w + x] <= BLIND * 255) out[q] = 1;
+// A caixa com mais n pontos de cada lado, sem sair do desenho.
+const around = (box, n, w, h) => box && { x0: Math.max(0, box.x0 - n), y0: Math.max(0, box.y0 - n), x1: Math.min(w, box.x1 + n), y1: Math.min(h, box.y1 + n) };
+
+// De cada ponto da região, SEEN, SHUT, DIM, SEAM ou BESIDE. frame: fora dele, tudo é SEEN. plates: na borda de uma
+// imagem (onEdge) vale a caixa, e não o quanto passa.
+function blindOf({ x0, y0, x1, y1 }, w, clear, plates, frame = null) {
+  const [gw, gh] = [x1 - x0, y1 - y0];
+  const out = new Uint8Array(gw * gh);
+  for (let y = y0, q = 0; y < y1; y++) {
+    for (let x = x0; x < x1; x++, q++) {
+      const pass = clear[y * w + x];
+      if (pass <= BLIND * 255 && (!frame || (x >= frame.x0 && x < frame.x1 && y >= frame.y0 && y < frame.y1))) out[q] = pass <= OPAQUE ? SHUT : DIM;
+    }
+  }
+  // Os oito vizinhos de cada ponto que não se vê.
+  for (let y = 0, q = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++, q++) {
+      const own = out[q];
+      if (!isBlind(own)) continue;
+      for (let v = Math.max(0, y - 1); v <= Math.min(gh - 1, y + 1); v++) {
+        for (let u = Math.max(0, x - 1), n = v * gw + u; u <= Math.min(gw - 1, x + 1); u++, n++) {
+          if (out[n] === SEEN) {
+            if (clear[(y0 + v) * w + x0 + u] < 255 || plates.some((box) => onEdge(box, x0 + u, y0 + v))) out[n] = BESIDE;
+          } else if (own === SHUT && out[n] === DIM) out[n] = SEAM;
+        }
+      }
+    }
+  }
   return out;
 }
+// A borda da caixa: os 2 pontos de dentro, de cada lado. No meio dela, vale o quanto passa.
+const onEdge = (box, x, y) => x >= box.x0 && x < box.x1 && y >= box.y0 && y < box.y1 && (x < box.x0 + 2 || x >= box.x1 - 2 || y < box.y0 + 2 || y >= box.y1 - 2);
+const isBlind = (value) => value === SHUT || value === DIM || value === SEAM;
 
 // As cores do fundo de uma região, lidas uma fileira de quadros por vez.
 function backdrop(ctx, { x0, y0, w, h }, s) {
@@ -653,11 +804,11 @@ function backdrop(ctx, { x0, y0, w, h }, s) {
   return (x, y) => [rows[Math.floor(y / side)], Math.floor(x / side) * 3];
 }
 
-function coverOf(found, { w, h, make }) {
+function coverOf(found, { w, h, s, make, noticed, under, rough, barsOf }) {
   const patches = new Map();
   for (const [key, { x0, y0, w: rw, h: rh, hit, blind, back }] of found) {
     // Pintado só quando pedido, em faixas: na página inteira, cada desenho destes tem o tamanho dela.
-    const picture = (wipe, plain) => {
+    const picture = (wipe) => {
       const canvas = make(rw, rh);
       const ctx = contextOf(canvas);
       for (let top = 0; top < rh; top += TILE) {
@@ -665,8 +816,8 @@ function coverOf(found, { w, h, make }) {
         const image = ctx.getImageData(0, top, rw, high);
         for (let y = top, p = top * rw, q = 0; y < top + high; y++) {
           for (let x = 0; x < rw; x++, p++, q += 4) {
-            if (!blind[p] && !(wipe && hit[p])) continue;
-            const [colors, b] = back && !plain ? back(x, y) : [WHITE, 0];
+            if (!isBlind(blind[p]) && !(wipe && hit[p])) continue;
+            const [colors, b] = back ? back(x, y) : [WHITE, 0];
             for (let c = 0; c < 3; c++) image.data[q + c] = colors[b + c];
             image.data[q + 3] = 255;
           }
@@ -689,20 +840,35 @@ function coverOf(found, { w, h, make }) {
   };
   const share = (box) => part(found.get(null), box);
   const shareOf = (key, box) => (found.has(key) ? part(found.get(key), box) : 0);
-  return { width: w, height: h, patches, share, shareOf };
+  const page = found.get(null);
+  const at = (each, list) => (x, y) => (x >= each.x0 && x < each.x1 && y >= each.y0 && y < each.y1 ? each[list][(y - each.y0) * each.w + x - each.x0] : 0);
+  const [blindAt, thickAt] = [at(page, 'blind'), at(page, 'hit')];
+  const blindIn = ({ x0, y0, x1, y1 }) => {
+    const [a, b, c, d] = [Math.floor(x0 * w), Math.floor(y0 * h), Math.ceil(x1 * w), Math.ceil(y1 * h)];
+    const out = new Uint8Array(Math.max(0, c - a) * Math.max(0, d - b));
+    for (let y = b, q = 0; y < d; y++) for (let x = a; x < c; x++) out[q++] = blindAt(x, y);
+    return out;
+  };
+  const hides = ({ x0, y0, x1, y1 }) => {
+    for (let y = Math.max(page.y0, Math.floor(y0 * h)); y < Math.min(page.y0 + page.h, Math.ceil(y1 * h)); y++) {
+      for (let x = Math.max(page.x0, Math.floor(x0 * w)); x < Math.min(page.x0 + page.w, Math.ceil(x1 * w)); x++) if (isBlind(blindAt(x, y))) return true;
+    }
+    return false;
+  };
+  const images = new Map([...under].map(([key, each]) => [key, { width: w, height: h, scale: s, blindAt: at(each, 'blind'), bars: barsOf(key) }]));
+  return { width: w, height: h, patches, share, shareOf, hides, blindAt, blindIn, thickAt, scale: s, noticed, quiet: !noticed, thick: page.hit.includes(1), bars: barsOf(null), under: images, rough };
 }
 
 /**
  * Pinta por cima do canvas a cor do fundo nos pontos cegos da página ou de uma edição.
  * @param {number[]} unit a matriz que leva a página, de 0 a 1, aos pixels do canvas
  * @param {{wipe?: boolean, erase?: boolean}} [options] wipe: também o que o texto do Editar tapou; erase: em vez de
- *   pintar, deixa transparente; plain: branco, sem a cor do fundo (na imagem do Word, que vai para o arquivo com a
- *   edição por cima, as cores em volta desenhariam em blocos o que foi tapado)
+ *   pintar, deixa transparente
  */
-export function paintLayer(ctx, cover, key, unit, { wipe = false, erase = false, plain = false } = {}) {
+export function paintLayer(ctx, cover, key, unit, { wipe = false, erase = false } = {}) {
   const patch = cover.patches.get(key);
   if (!patch) return;
-  const picture = patch.picture(wipe, plain);
+  const picture = patch.picture(wipe);
   ctx.save();
   ctx.setTransform(...unit);
   ctx.scale(1 / cover.width, 1 / cover.height);
@@ -714,16 +880,149 @@ export function paintLayer(ctx, cover, key, unit, { wipe = false, erase = false,
 }
 
 /**
+ * Tira dos pixels de uma foto ou imagem o que as edições não deixam ver, quando ela vai para o arquivo com as edições por
+ * cima. Fica branco. A beira leva a cor do ponto à vista mais perto, para não sair um contorno claro em volta da edição; e
+ * a edição que deixa passar um pouco da cor leva essa cor no miolo também, para continuar parecida. Só dá cor o ponto que
+ * está inteiro à vista: o que está colado ao que não se vê e em parte embaixo recebe a de fora, como a beira, e o que
+ * está sob uma tarja, ou nessa margem (MARGIN), não dá cor a nada, nem à média. Quando nenhum ponto da imagem dá cor, o
+ * que está sob a edição que deixa passar cor leva uma cor só, a média dali; sob a opaca, branco.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {{width: number, height: number, scale: number, blindAt: Function, thickAt?: Function, bars?: object[]}} cover
+ * @param {number[]} unit a matriz que leva a página, de 0 a 1, aos pixels do canvas
+ * @param {{thick?: boolean, grow?: number}} [options] thick: só sob edição grossa (a imagem que o OCR lê); grow: quantas
+ *   vezes o canvas é maior que a imagem gravada (hideSize)
+ */
+export function hideCovered(ctx, cover, unit, { thick = false, grow = 1 } = {}) {
+  const [a, b, c, d, e, f] = unit;
+  const { width, height } = ctx.canvas;
+  const det = a * d - b * c;
+  // As tarjas em pixels do canvas, com essa margem de cada lado.
+  const more = MARGIN * grow;
+  const bars = (cover.bars ?? []).map((bar) => {
+    const [xs, ys] = [[a * bar.x0 + c * bar.y0 + e, a * bar.x1 + c * bar.y1 + e], [b * bar.x0 + d * bar.y0 + f, b * bar.x1 + d * bar.y1 + f]];
+    return { x0: Math.floor(Math.min(...xs)) - more, y0: Math.floor(Math.min(...ys)) - more, x1: Math.ceil(Math.max(...xs)) + more, y1: Math.ceil(Math.max(...ys)) + more };
+  });
+  // Do pixel do canvas ao desenho medido.
+  const at = (x, y) => {
+    const [px, py] = [x + 0.5 - e, y + 0.5 - f];
+    const [u, v] = [Math.floor(((d * px - c * py) / det) * cover.width), Math.floor(((a * py - b * px) / det) * cover.height)];
+    const own = cover.blindAt(u, v);
+    const value = thick && isBlind(own) && !cover.thickAt(u, v) ? SEEN : own;
+    if ((value !== SEEN && value !== DIM) || !bars.some((bar) => x >= bar.x0 && x < bar.x1 && y >= bar.y0 && y < bar.y1)) return value;
+    return value === SEEN ? APART : SEAM; // SEAM: recebe cor, mas não entra na média
+  };
+  const dot = Math.sqrt(Math.abs(det) / (cover.width * cover.height)); // um ponto do desenho medido, em pixels
+  const rim = Math.max(2, Math.ceil(RIM * dot * cover.scale)) + Math.ceil(dot);
+  // Faixas de linhas com algo tapado: o cabeçalho e o rodapé não trazem a página inteira para a memória.
+  for (let top = 0; top < height; top++) {
+    const rows = [];
+    for (let y = top; y < height; y++) {
+      const row = new Uint8Array(width);
+      let any = false;
+      for (let x = 0; x < width; x++) if ((row[x] = at(x, y))) any = true;
+      if (!any) break;
+      rows.push(row);
+    }
+    if (!rows.length) continue;
+    const from = Math.max(0, top - 1);
+    const high = Math.min(height, top + rows.length + 1) - from;
+    const image = ctx.getImageData(0, from, width, high);
+    const left = new Uint8Array(width * high); // o que ainda não tem cor
+    rows.forEach((row, y) => left.set(row, (top - from + y) * width));
+    fillHidden(image.data, left, width, rim);
+    ctx.putImageData(image, 0, from);
+    top += rows.length;
+  }
+}
+
+function fillHidden(data, left, width, rim) {
+  const beside = (p, k) => (k === 0 ? (p % width ? p - 1 : -1) : k === 1 ? (p % width < width - 1 ? p + 1 : -1) : k === 2 ? p - width : p + width);
+  const kept = []; // os que ficam como estão: a cor deles volta no fim
+  let edge = [];
+  let open = 0; // fora do que é opaco, os que ainda esperam uma cor
+  for (let p = 0; p < left.length; p++) {
+    if (!left[p]) continue;
+    if (left[p] !== SHUT) open++;
+    if (left[p] === APART) kept.push(p);
+    for (let k = 0; k < 4; k++) if (left[beside(p, k)] === SEEN) { edge.push(p); break; } // fora da faixa é undefined
+  }
+  const colors = new Uint8Array(kept.length * 4);
+  kept.forEach((p, i) => { for (let k = 0; k < 4; k++) colors[i * 4 + k] = data[p * 4 + k]; });
+  const inner = edge.length ? null : average(data, left);
+  const white = []; // o miolo opaco por onde a cor só passou, a caminho de outro ponto
+  const queued = new Uint8Array(left.length);
+  for (const p of edge) queued[p] = 1;
+  // A beira do que é opaco ao lado do que não dá cor também leva a de fora, mesmo a mais de rim passos.
+  const near = new Uint8Array(left.length);
+  for (let step = 0, line = kept; step < rim && line.length; step++) {
+    const next = [];
+    for (const p of line) for (let k = 0; k < 4; k++) { const q = beside(p, k); if (left[q] && left[q] !== APART && !near[q]) { near[q] = 1; next.push(q); } }
+    line = next;
+  }
+  for (let step = 0, later = []; edge.length || (open && later.length); step++) {
+    if (!edge.length) [edge, later] = [later, []];
+    const deep = step >= rim;
+    // Primeiro a cor de todos, a partir do que já tem cor; só depois eles passam a contar para os vizinhos.
+    for (const p of edge) {
+      let [r, g, b, o, n] = [0, 0, 0, 0, 0];
+      for (let k = 0; k < 4; k++) {
+        const q = beside(p, k);
+        if (left[q] !== SEEN) continue;
+        r += data[q * 4];
+        g += data[q * 4 + 1];
+        b += data[q * 4 + 2];
+        o += data[q * 4 + 3];
+        n++;
+      }
+      data[p * 4] = r / n;
+      data[p * 4 + 1] = g / n;
+      data[p * 4 + 2] = b / n;
+      data[p * 4 + 3] = o / n;
+    }
+    for (const p of edge) {
+      if (left[p] !== SHUT) open--;
+      else if (deep && !near[p]) white.push(p);
+      left[p] = SEEN;
+    }
+    const next = [];
+    for (const p of edge) {
+      for (let k = 0; k < 4; k++) {
+        const q = beside(p, k);
+        if (!left[q] || queued[q]) continue;
+        queued[q] = 1;
+        (step + 1 >= rim && left[q] === SHUT && !near[q] ? later : next).push(q);
+      }
+    }
+    edge = next;
+  }
+  for (const p of white) data.fill(255, p * 4, p * 4 + 4);
+  for (let p = 0; p < left.length; p++) if (left[p]) data.set(inner && left[p] !== SHUT ? inner : [255, 255, 255, 255], p * 4);
+  kept.forEach((p, i) => { for (let k = 0; k < 4; k++) data[p * 4 + k] = colors[i * 4 + k]; });
+}
+
+// A cor média do que está sob a edição que deixa passar um pouco da cor, ou null.
+function average(data, left) {
+  const sum = [0, 0, 0, 0];
+  let n = 0;
+  for (let p = 0; p < left.length; p++) {
+    if (left[p] !== DIM) continue;
+    for (let k = 0; k < 4; k++) sum[k] += data[p * 4 + k];
+    n++;
+  }
+  return n ? sum.map((v) => Math.round(v / n)) : null;
+}
+
+/**
  * Edições e tarjas por cima da página, com o que elas taparam já fora dos pixels: a página que sai como imagem.
  * @param {CanvasRenderingContext2D} ctx a página como aparece
  * @param {Cover} cover
  * @param {{page: {width: number, height: number}, edits: object[], redactions?: object[], wipe?: boolean,
- *   area?: {x: number, y: number, width: number, height: number}}} content wipe: também tira o que o texto do Editar
- *   tapou (a imagem que o OCR lê); area: onde a página fica no canvas, em pixels (o canvas inteiro, se faltar)
+ *   area?: {x: number, y: number, width: number, height: number}, ready?: boolean}} content wipe: também tira o que o texto do
+ *   Editar tapou (a imagem que o OCR lê); ready: a página já está sem o que foi tapado (hideCovered); area: onde a página fica no canvas, em pixels (o canvas inteiro, se faltar)
  */
-export function paintCovered(ctx, cover, { page, edits, redactions = [], wipe = false, area = { x: 0, y: 0, width: ctx.canvas.width, height: ctx.canvas.height } }) {
+export function paintCovered(ctx, cover, { page, edits, redactions = [], wipe = false, ready = false, area = { x: 0, y: 0, width: ctx.canvas.width, height: ctx.canvas.height } }) {
   const unit = [area.width, 0, 0, area.height, area.x, area.y];
-  paintLayer(ctx, cover, null, unit, { wipe });
+  if (!ready) paintLayer(ctx, cover, null, unit, { wipe });
   for (const layer of layersOf(edits, redactions, page)) {
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);

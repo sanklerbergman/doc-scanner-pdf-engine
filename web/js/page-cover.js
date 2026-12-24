@@ -1,14 +1,16 @@
 // O que as edições taparam, aplicado a cada tipo de página (#54): a medida é do covered.js, e daqui saem a chave dela, a
 // imagem única da foto e da página de PDF, a página do Word sem o que ficou embaixo, as palavras do OCR que valem e a
 // conferência do texto no PDF pronto. Sem DOM além do canvas.
-import { findCovered, layersOf, lettersOf, measureSide, paintCovered, paintLayer } from './covered.js';
+import { findCovered, hideCovered, layersOf, lettersOf, measureSide, paintCovered, paintLayer } from './covered.js';
 import { layoutChars, redactLayout, toRotatedRects, toUnrotated } from './redact.js';
-import { flateImage, storeImage } from './edit-media.js';
+import { flateImage, flatePixels, imageCuts, imageRecord, pixelCuts, storeImage } from './edit-media.js';
+import { canvasToBlob } from './imaging.js';
 import { layoutBoxes } from './page-text.js';
 import { ocrText } from './ocr-layer.js';
 import { paintEdits } from './edits.js';
+import { md5 } from './md5.js';
 
-export { findCovered, lettersOf, measureSide, paintCovered };
+export { findCovered, hideCovered, lettersOf, measureSide, paintCovered };
 
 const LETTER = 0.12; // parte tapada de uma letra do Word que já a tira da página
 const WORD = 0.3; // o mesmo, de uma palavra lida pelo OCR na página já sem o que foi tapado
@@ -78,15 +80,115 @@ export function keepWords(words, cover, { edits, redactions, box = { x0: 0, y0: 
 export const coveredLayout = (layout, rects, rotation, cover) => redactLayout(layout, rects,
   (letter) => cover.share(toRotatedRects([letter], rotation)[0]) > LETTER);
 
-/** Pinta de branco, numa imagem do Word (o canvas inteiro é o item), o que foi tapado. */
-export function paintItem(ctx, item, { layout, rotation }, cover) {
+const COARSE = 1.5; // pontos: um pixel maior que isto é maior que o traço que passa por cima dele
+const HIDE_PIXELS = 16e6; // o que o canvas do iPhone aguenta
+/**
+ * O tamanho em que uma foto ou imagem perde o que foi tapado, em pixels. A de pixels grandes na página
+ * (COARSE) cresce um número inteiro de vezes, sem suavizar, até a escala da medida.
+ * @param {{width: number, height: number}} pixels
+ * @param {{w: number, h: number}} points o tamanho dela na página
+ */
+export function hideSize({ width, height }, { w, h }, cover) {
+  let [across, down] = [[width, w], [height, h]].map(([pixels, points]) => (pixels * COARSE >= points ? 1 : Math.ceil((points * cover.scale) / pixels)));
+  while ((across > 1 || down > 1) && width * across * height * down > HIDE_PIXELS) {
+    if (across >= down) across--;
+    else down--;
+  }
+  return { width: width * across, height: height * down };
+}
+
+/** O que identifica o que uma imagem do Word perde: com a mesma chave, a imagem regravada serve para outra página. */
+export function hiddenKey(item, area, { layout, rotation }, cover, areas) {
+  const place = [item.x, item.y, item.w, item.h, layout.width, layout.height].map((v) => v.toFixed(3));
+  const hidden = md5(cover.blindIn(area)).reduce((text, byte) => text + byte.toString(16).padStart(2, '0'), '');
+  return JSON.stringify([place, rotation, cover.width, cover.height, hidden, areas]);
+}
+
+const LUMA = 3688; // a soma da tabela de luminância do padrão JPEG, na qualidade 50
+/**
+ * A qualidade em que um JPEG foi gravado, de 0,3 a 0,95, pela tabela de luminância dele: a imagem do Word regravada na mesma
+ * não cresce nem perde o que se veja. Sem tabela que dê para ler, 0,92.
+ * @param {Uint8Array} bytes
+ */
+export function jpegQuality(bytes) {
+  for (let i = 2; i + 4 < bytes.length && bytes[i] === 0xff && bytes[i + 1] !== 0xda;) {
+    const end = i + 2 + (bytes[i + 2] << 8 | bytes[i + 3]);
+    if (bytes[i + 1] === 0xdb) {
+      for (let p = i + 4; p < end;) {
+        const [wide, id] = [bytes[p] >> 4, bytes[p] & 15];
+        const table = bytes.subarray(p + 1, p + 1 + (wide ? 128 : 64));
+        if (id === 0 && table.length === (wide ? 128 : 64)) {
+          const sum = table.reduce((total, v, k) => total + (wide && k % 2 === 0 ? v << 8 : v), 0);
+          const scale = (100 * sum) / LUMA;
+          return Math.min(0.95, Math.max(0.3, Math.round(scale <= 100 ? (200 - scale) / 2 : 5000 / scale) / 100));
+        }
+        p += 1 + (wide ? 128 : 64);
+      }
+    }
+    i = end;
+  }
+  return 0.92;
+}
+
+/** Tira de uma imagem do Word (o canvas inteiro é o item) o que as edições não deixam ver. grow: de hideCovered. */
+export function paintItem(ctx, item, { layout, rotation }, cover, grow = 1) {
   const { width, height } = ctx.canvas;
   const [pw, ph] = [layout.width, layout.height];
   // A página como aparece → a página antes do giro, em pontos → os pixels da imagem.
   const back = { 0: [pw, 0, 0, ph, 0, 0], 90: [0, -ph, pw, 0, 0, ph], 180: [-pw, 0, 0, -ph, pw, ph], 270: [0, ph, -pw, 0, pw, 0] }[rotation % 360];
   const [sx, sy] = [width / item.w, height / item.h];
   const [a, b, c, d, e, f] = back;
-  paintLayer(ctx, cover, null, [a * sx, b * sy, c * sx, d * sy, (e - item.x) * sx, (f - item.y) * sy], { plain: true });
+  hideCovered(ctx, cover, [a * sx, b * sy, c * sx, d * sy, (e - item.x) * sx, (f - item.y) * sy], { grow });
+}
+
+// Da página, de 0 a 1, à imagem de pé, em pixels: a caixa da edição e o giro dela.
+function imageUnit({ x0, y0, x1, y1, turn = 0 }, { width, height }) {
+  const [w, h] = [x1 - x0, y1 - y0];
+  return {
+    0: [width / w, 0, 0, height / h, (-x0 * width) / w, (-y0 * height) / h],
+    90: [0, -height / w, width / h, 0, (-y0 * width) / h, (x1 * height) / w],
+    180: [-width / w, 0, 0, -height / h, (x1 * width) / w, (y1 * height) / h],
+    270: [0, height / w, -width / h, 0, (y1 * width) / h, (-x0 * height) / w],
+  }[((turn % 360) + 360) % 360];
+}
+
+/**
+ * As edições da página, com cada imagem que outra edição esconde em parte trocada pela versão sem esses pontos. As outras
+ * continuam como estão.
+ * @param {object[]} edits
+ * @param {Map<number, object>} under de findCovered (covered.js), pela posição da edição na lista
+ * @param {(width: number, height: number) => HTMLCanvasElement} make
+ */
+export async function hideImages(edits, under, make) {
+  const out = [...edits];
+  for (const [place, cover] of under) {
+    const edit = edits[place];
+    const record = imageRecord(edit.image);
+    if (!record) throw new Error('A imagem da edição não está mais na memória');
+    const { width, height, kind } = record;
+    const canvas = make(width, height);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (kind === 'flate') {
+      const image = ctx.getImageData(0, 0, width, height);
+      image.data.set(await flatePixels(record));
+      ctx.putImageData(image, 0, 0);
+    } else {
+      const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
+      ctx.drawImage(bitmap, 0, 0, width, height);
+      bitmap.close();
+    }
+    hideCovered(ctx, cover, imageUnit(edit, record));
+    if (kind === 'jpeg') { // as partes sob as tarjas saem já aqui, como em cutImages
+      ctx.fillStyle = '#000';
+      for (const [x0, y0, x1, y1] of pixelCuts(imageCuts(edit, cover.bars), width, height)) ctx.fillRect(x0, y0, x1 - x0, y1 - y0);
+    }
+    const encoded = kind === 'flate' ? await flateImage(ctx.getImageData(0, 0, width, height).data, width, height)
+      : { kind, width, height, data: new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', jpegQuality(record.data))).arrayBuffer()) };
+    const id = `hidden-${Math.random().toString(36).slice(2)}`;
+    storeImage(id, { ...encoded, picture: canvas }); // prévia própria: a da original continua com ela quando esta sai da memória
+    out[place] = { ...edit, image: id };
+  }
+  return out;
 }
 
 /**
@@ -118,7 +220,10 @@ export async function flattenEdits(cover, { page, edits, redactions = [], make }
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalCompositeOperation = 'destination-out';
-      for (const r of rects) ctx.fillRect(r.x0 * canvas.width, r.y0 * canvas.height, (r.x1 - r.x0) * canvas.width, (r.y1 - r.y0) * canvas.height);
+      for (const r of rects) { // arredonda para fora, como paintRedactions
+        const [left, top] = [Math.floor(r.x0 * canvas.width), Math.floor(r.y0 * canvas.height)];
+        ctx.fillRect(left, top, Math.ceil(r.x1 * canvas.width) - left, Math.ceil(r.y1 * canvas.height) - top);
+      }
       ctx.restore();
       continue;
     }

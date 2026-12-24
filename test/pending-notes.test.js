@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import dictionary from '../web/js/i18n-en.js';
-import { pendingNotes, coverNote, redactNote, unproven, unprovenEdits } from '../web/js/pending-notes.js';
+import { pendingNotes, coverNote, redactNote, unproven, unprovenCover } from '../web/js/pending-notes.js';
 
 const NOTE = 'Ainda não garantimos que o que você escondeu ou removeu saiu do arquivo. Até corrigirmos, não compartilhe este PDF se ele tinha um dado que ninguém pode ver.';
 const TIGHT = 'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com quatro vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.';
@@ -101,7 +101,7 @@ test('a tarja sobre imagem: o aviso ao abrir em foto e em Word com imagem; em PD
 });
 
 test('o aviso à vista: no Editar, em toda página; no Tarjar, só em página de PDF', () => {
-  for (const page of [photo(), word(), pdf(0)]) assert.equal(unprovenEdits(page), true, page.kind);
+  for (const page of [photo(), word(), pdf(0)]) assert.equal(unprovenCover(page), true, page.kind);
   assert.deepEqual([photo(), word(), pdf(0)].map(unproven), [false, false, true]);
 });
 
@@ -118,6 +118,6 @@ test('o cartão e o leitor de tela usam as condições', () => {
   assert.match(app, /const pending = pendingNotes\(list, groups, covers\.some\(.*\), extras\);/);
   assert.match(app, /pending\.metadata && t\('Sem metadados'\)/);
   assert.match(app, /^ {6}pending\.seal,$/m);
-  assert.match(app, /notes: \[pending\.hidden, pending\.tight, /);
+  assert.match(app, /notes: \[pending\.hidden, pending\.tight, signedOver, /);
   assert.match(app, /announce\(\[ready, pending\.hidden, pending\.tight, locked, pending\.spoken, /);
 });

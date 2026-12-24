@@ -57,7 +57,7 @@ test('o que a conferência inversa acusa: nome trocado ou módulo que sumiu, só
 test('nome novo usado por import * as, de um módulo que a aba já pode ter: há uma reserva no código', () => {
   assert.deepEqual(bareNames(live, now, each(sources, readSpaces)), []);
   // Os dois que existem hoje são vistos, e sem a reserva seriam acusados numa aba que não tem os nomes (a versão no ar já pode ter).
-  const fresh = { 'pending-notes.js': ['unprovenEdits'], 'pdf-usage.js': ['walker', 'annotationForms'], 'pdf-append.js': ['write'] };
+  const fresh = { 'pending-notes.js': ['unprovenCover'], 'pdf-usage.js': ['walker', 'annotationForms'], 'pdf-append.js': ['write'] };
   const modules = { ...live.modules };
   delete modules['pdf-absent.js'];
   for (const [name, names] of Object.entries(fresh)) modules[name] = { ...modules[name], exports: modules[name].exports.filter((one) => !names.includes(one)) };
@@ -67,7 +67,7 @@ test('nome novo usado por import * as, de um módulo que a aba já pode ter: há
     assert.ok(sources[name].includes(from), `${name}: ${from}`);
     return bareNames(older, now, each({ ...sources, [name]: sources[name].replace(from, to) }, readSpaces));
   };
-  assert.deepEqual(without('editor.js', ' ?? (() => true)', ''), ['editor.js usa unprovenEdits do pending-notes.js sem reserva']);
+  assert.deepEqual(without('editor.js', ' ?? (() => true)', ''), ['editor.js usa unprovenCover do pending-notes.js sem reserva']);
   assert.deepEqual(without('pdf-absent.js', 'if (!walker || !annotationForms || !write) return null;', ''), [
     'pdf-absent.js usa annotationForms do pdf-usage.js sem reserva', 'pdf-absent.js usa walker do pdf-usage.js sem reserva', 'pdf-absent.js usa write do pdf-append.js sem reserva']);
   assert.deepEqual(without('pdf-absent.js', '!walker || ', ''), ['pdf-absent.js usa walker do pdf-usage.js sem reserva']);
@@ -91,8 +91,9 @@ test('o que conta como reserva, e o que não conta', () => {
   assert.deepEqual(accused('base.b();', './part.js'), [], 'módulo novo: vem junto');
 });
 
-// O pending-notes.js da 5.13.3 não tinha unproven; o da 5.13.4 tinha, só para página de PDF.
-for (const [version, source] of [['5.13.3', ''], ['5.13.4', 'export const unproven = (page) => page.kind === "pdf";']]) test(`Editar novo com o pending-notes.js da ${version}: abre, aplica e deixa o aviso à vista em PDF, foto e Word`, async (context) => {
+// O pending-notes.js da 5.13.3 não tinha unproven; o da 5.13.4 tinha, só para página de PDF; o da 5.13.5, outro para o Editar.
+for (const [version, source] of [['5.13.3', ''], ['5.13.4', 'export const unproven = (page) => page.kind === "pdf";'],
+  ['5.13.5', 'export const unproven = (page) => page.kind === "pdf";\nexport const unprovenEdits = () => true;']]) test(`Editar novo com o pending-notes.js da ${version}: abre, aplica e deixa o aviso à vista em PDF, foto e Word`, async (context) => {
   const hooks = registerHooks({
     resolve: (specifier, parent, next) => (specifier === './pending-notes.js' && parent.parentURL?.endsWith(`?aba-${version}`)
       ? { url: `data:text/javascript,${encodeURIComponent(`export function pendingNotes() {}\n${source}`)}`, shortCircuit: true } : next(specifier, parent)),

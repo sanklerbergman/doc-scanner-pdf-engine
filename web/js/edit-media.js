@@ -252,6 +252,19 @@ export async function cutFlate(record, cuts) {
   return { ...(await flateFromChannels(color, alpha, width, height, gray)), picture: record.picture };
 }
 
+/** Os pixels RGBA de uma imagem Flate da memória. */
+export async function flatePixels({ data, mask, width, height, gray }) {
+  const channels = gray ? 1 : 3;
+  const color = pngUnpredict(await inflate(data, 'deflate', (width * channels + 1) * height), width, height, channels);
+  const alpha = mask ? pngUnpredict(await inflate(mask, 'deflate', (width + 1) * height), width, height, 1) : null;
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let p = 0; p < width * height; p++) {
+    for (let k = 0; k < 3; k++) out[p * 4 + k] = color[gray ? p : p * 3 + k];
+    out[p * 4 + 3] = alpha ? alpha[p] : 255;
+  }
+  return out;
+}
+
 // ---------- Imagem ----------
 
 // A imagem e a máscara viram recursos da página (uma vez por arquivo, pela chave). Devolve o nome para o Do.
@@ -274,15 +287,44 @@ function imageResource(id, res) {
   });
 }
 
+// Só na medida do que as edições tapam: a imagem no tamanho em que vai ser desenhada, já na grade dela. Primeiro ela vai
+// para o dobro, o quádruplo... desse tamanho, no lugar certo dentro do ponto, e daí cai pela metade: cada metade é a média
+// exata, e o ponto que ela não toca fica como está.
+function onGrid(ctx, picture, [a, b, c, d, e, f], w, h) {
+  const straight = Math.abs(b) + Math.abs(c) < 1e-6 && a > 0 && d > 0;
+  const [wide, tall] = [w * Math.hypot(a, b), h * Math.hypot(c, d)];
+  const [x, y] = straight ? [Math.floor(e), Math.floor(f)] : [0, 0];
+  const [dx, dy] = straight ? [e - x, f - y] : [0, 0];
+  const times = (size, goal) => 2 ** Math.max(0, Math.ceil(Math.log2(size / goal)));
+  let [m, n] = [times(picture.width, wide), times(picture.height, tall)];
+  const make = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
+  const [cw, ch] = [Math.ceil(wide + dx), Math.ceil(tall + dy)];
+  let canvas = make(cw * m, ch * n);
+  canvas.getContext('2d').drawImage(picture, dx * m, dy * n, wide * m, tall * n);
+  while (m > 1 || n > 1) {
+    [m, n] = [Math.max(1, m / 2), Math.max(1, n / 2)];
+    const next = make(cw * m, ch * n);
+    next.getContext('2d').drawImage(canvas, 0, 0, next.width, next.height);
+    canvas.width = canvas.height = 0;
+    canvas = next;
+  }
+  if (straight) {
+    ctx.setTransform(1, 0, 0, 1, x, y);
+    ctx.drawImage(canvas, 0, 0);
+  } else ctx.drawImage(canvas, 0, 0, wide, tall, 0, 0, w, h);
+  canvas.width = canvas.height = 0;
+}
+
 // {type: 'image', x0, y0, x1, y1, turn?, image}: image é a chave da imagem na memória (storeImage). A imagem ocupa a
 // caixa inteira; a proporção fica travada ao mudar o tamanho.
 registerEditType('image', {
   label: t('Imagem'), gender: 'f', keepRatio: true,
-  paint(ctx, edit, { w, h }) {
+  paint(ctx, edit, { w, h, soft }) {
     const picture = IMAGES.get(edit.image)?.picture;
     if (picture) {
       ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(picture, 0, 0, w, h);
+      if (soft) onGrid(ctx, picture, soft, w, h);
+      else ctx.drawImage(picture, 0, 0, w, h);
       return;
     }
     // Sem a prévia (não deveria acontecer): um quadro cinza no lugar, para a edição continuar visível.

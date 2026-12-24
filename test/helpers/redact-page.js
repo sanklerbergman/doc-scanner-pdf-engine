@@ -6,6 +6,7 @@ import { canvasToBlob } from '../../web/js/imaging.js';
 
 const app = readFileSync(new URL('../../web/js/app.js', import.meta.url), 'utf8');
 const layout = /\nconst shownLayout = [^]*?\n\};\n/.exec(app)[0];
+const rewrite = /\nasync function rewriteImage\([^\n]*\{\n[^]*?\n\}\n/.exec(app)[0];
 const redact = /\nasync function redactDocumentPage\([^\n]*\{\n[^]*?\n\}\n/.exec(app)[0];
-export const redactDocumentPage = new Function('redactLayout', 'toUnrotated', 'paintRedactions', 'canvasToBlob', `${layout}${redact}; return redactDocumentPage;`)(
-  redactLayout, toUnrotated, paintRedactions, canvasToBlob);
+export const redactDocumentPage = new Function('redactLayout', 'toUnrotated', 'paintRedactions', 'canvasToBlob', 'redactionError', 't', 'state', `${layout}${rewrite}${redact}; return redactDocumentPage;`)(
+  redactLayout, toUnrotated, paintRedactions, canvasToBlob, (message) => new Error(message), (text) => text, { pages: [] });

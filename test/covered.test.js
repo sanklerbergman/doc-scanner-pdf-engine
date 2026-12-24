@@ -13,6 +13,8 @@ import { textWidth } from '../web/js/fonts.js';
 import '../web/js/edit-types.js';
 import { blankPage, makeCanvas } from './helpers/canvas.js';
 
+globalThis.document ??= { createElement: () => makeCanvas(1, 1) }; // o canvas da medida das imagens do Editar
+
 const PAGE = { width: 300, height: 200 };
 const S = measureSide(PAGE) / 300;
 const box = (x0, y0, x1, y1) => ({ x0: x0 / 300, y0: y0 / 200, x1: x1 / 300, y1: y1 / 200 });

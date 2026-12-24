@@ -2,7 +2,7 @@
 // vira, e a imagem do Word girada, espelhada ou recortada. As fotos são JPEG de verdade.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deps, open, scan, generate, contents, copied, shown, opaque, turned, isRed, isYellow, recognized, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
+import { deps, open, scan, generate, contents, copied, shown, opaque, nextOrder, turned, isRed, isYellow, recognized, SECRET, OPEN, COVER, NOTE } from './helpers/cover-flow.js';
 import { makeCanvas } from './helpers/canvas.js';
 import { makeDocx, p, drawing } from './helpers/docx.js';
 import { encodeJpeg, exif, withSegments } from './helpers/jpeg.js';
@@ -103,5 +103,29 @@ for (const [name, size, attrs, fill, orientation, shownSize, red] of CASES) {
         noMarks(file);
       }
     }
+  });
+}
+
+// ---------- Foto escura ----------
+const NIGHT = [35, 40, 46];
+for (const turn of [0, 90]) for (const left of [60, 65]) {
+  test(`foto escura do Word, giro ${turn}, com uma edição a ${left} pontos do canto: em volta dela, a foto continua escura`, async () => {
+    const canvas = makeCanvas(320, 240);
+    for (let q = 0; q < canvas.data.length; q += 4) canvas.data.set([...NIGHT, 255], q);
+    const page = await open('word', 1, new File([makeDocx({ body: `<w:p>${drawing('rIdFoto', 160, 120)}</w:p>${p(OPEN)}`, rels: [['rIdFoto', 'image', 'media/foto.jpg']], extra: { 'word/media/foto.jpg': encodeJpeg(canvas) } })], 'noite.docx'));
+    page.rotation = turn;
+    const { width, height } = page.layout;
+    const { x, y } = page.layout.items.find((item) => item.type === 'image');
+    const spot = (each, [x0, y0, x1, y1]) => { const at = { ...each, x0: (x + x0) / width, y0: (y + y0) / height, x1: (x + x1) / width, y1: (y + y1) / height }; return turn ? turned(at) : at; };
+    page.redactions = [spot({ order: nextOrder() }, [20, 40, 60, 80])];
+    const where = [left, 30, 130, 90];
+    await deps.saveEdits(page, [spot(opaque(0, 0, 1, 1), where)]);
+    const { data } = (await contents(await generate())).pictures.find((each) => each.width === 320 && each.height === 240);
+    let lightest = 0;
+    for (let v = 0; v < 240; v++) for (let u = 0; u < 320; u++) {
+      const inside = Math.min(u / 2 - where[0], where[2] - (u + 1) / 2, v / 2 - where[1], where[3] - (v + 1) / 2);
+      if (inside < 1) lightest = Math.max(lightest, ...data.subarray((v * 320 + u) * 4, (v * 320 + u) * 4 + 3));
+    }
+    assert.ok(lightest <= NIGHT[2] + 6, `${lightest}`);
   });
 }

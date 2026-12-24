@@ -54,11 +54,12 @@ You can check it: F12 → **Network** tab while creating a PDF. The only request
 - Content that another program only covered with a drawing stays in the file, even though it isn't visible on screen. To remove it, use Redact on that page: it comes out as an image.
 - The part of an image hidden by a clip inside the page (rather than by the page edge) also stays in the file. The way out is the same: Redact on that page.
 - Data that someone hid on purpose inside the file, the line of pixels of an image that touches the cut edge, and the outside part of a letter may stay in the file. The way out is Redact on that page.
-- A page with a repeated background image cut at the edge, common in PDFs made by a browser, may come out as an image, without selectable text. OCR, in the settings, brings search back.
+- A page with a repeated background image cut at the edge, common in PDFs made by a browser, may come out as an image, without selectable text. OCR, in the settings, usually brings search back, but it may miss text that sits on a patterned background.
 - When text crosses the page edge, a letter that shows stays, even if only part of it is visible. In a JPEG photo that crosses the edge, the small squares cut by it (8 to 16 pixels) are redone; the rest of the photo does not change.
 - The notice about text that isn't visible recognizes invisible text, transparent text and text in the same color as the plain background it sits on. Over a photo or a gradient, the app has no way to know and gives no notice.
 - Redaction does not reach copies of the document that already exist (the original file, an email sent earlier).
 - Redaction over an image, in Word or in a photo: we can't guarantee yet that it hides everything when it is too tight. Leave a margin around the data four times as tall as its letters and, if it is sensitive, don't share that PDF for now.
+- In photos and in Word images, the text under a PNG signature with a transparent background or a drawing made in the app may look damaged, and with strokes very close together (about 3 points apart) it may not be readable: the app tells you in the result. With a PNG signature, this was measured in Chrome and Firefox, with a single font; Safari and other fonts were not measured.
 - The signature is at the basic level (PAdES B-B), with the time from the device's clock: a timestamp and revocation data require a network.
 
 Found a security flaw? See [SECURITY.md](SECURITY.md#english).

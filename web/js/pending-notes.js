@@ -1,6 +1,6 @@
 // Avisos provisórios (#54): o que o app ainda não garante em página de PDF, no Editar, no Tarjar e no cartão do resultado.
-// Tudo o que muda quando a garantia valer nela (#69) está aqui. Até a correção da #81, o Editar em foto e Word também leva
-// os avisos: é o que está marcado com #81. Código puro, sem DOM.
+// Tudo o que muda quando a garantia valer nela (#69) está aqui. O Editar em foto e Word também leva os avisos: é o
+// que está marcado com #81. Código puro, sem DOM.
 import { t } from './i18n.js';
 
 /** Página em que o que foi escondido ainda pode seguir no arquivo por outro caminho: o aviso fica à vista ao esconder. */
@@ -20,7 +20,7 @@ export const redactNote = (page) => (unproven(page)
   : hasImage(page) ? REDACT_IMAGE() : '');
 
 /** Página em que o Editar abre com o aviso à vista: toda página (#81). */
-export const unprovenEdits = () => true;
+export const unprovenCover = () => true;
 
 /** O que o Editar diz quando uma edição tapa conteúdo da página. Em foto e Word, nada além do aviso à vista (#81). */
 export const coverNote = (page) => (unproven(page)
