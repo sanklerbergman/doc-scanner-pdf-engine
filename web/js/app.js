@@ -1915,7 +1915,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       }
       stopIfCancelled();
       // O JPEG sai enquanto o worker lê a página: o recognize já copiou os pixels.
-      for (const [cover, edits] of versions[i]) fused.set(cover, cover.quiet ? { ...await hidePhoto(canvas, cover, quality), ...layout } : await fusePhoto(canvas, page, quality, { cover, edits }));
+      for (const [cover, edits] of versions[i]) fused.set(cover, cover.quiet ? { ...await hidePhoto(canvas, page, cover, quality), ...layout } : await fusePhoto(canvas, page, quality, { cover, edits }));
       const blob = plain[i] ? await canvasToBlob(canvas, 'image/jpeg', quality.jpeg) : null;
       pages.push(blob && { jpeg: new Uint8Array(await blob.arrayBuffer()), ...layout });
       canvas.width = canvas.height = 0; // devolve a memória do canvas na hora
@@ -2301,9 +2301,10 @@ async function rasterizePdfPage(page, quality, { cover = null, edits = [] } = {}
 
 // Foto em que as edições só escondem pontos sem conteúdo reconhecido: eles saem dos pixels, e as edições vão por cima, como
 // texto e traço.
-async function hidePhoto(picture, cover, quality) {
+async function hidePhoto(picture, page, cover, quality) {
   const canvas = withoutCovered(picture, cover);
   try {
+    paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height); // as tarjas por último
     return { jpeg: new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer()) };
   } finally {
     canvas.width = canvas.height = 0;
