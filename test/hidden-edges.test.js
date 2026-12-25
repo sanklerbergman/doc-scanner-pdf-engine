@@ -1,11 +1,13 @@
-// Imagens que uma edição cobre em foto e Word (#81), repetidas, sobrepostas e de vários tamanhos, do arquivo aberto ao
-// PDF pronto.
+// Imagens que uma edição cobre em foto e Word (#81), repetidas, sobrepostas, de vários tamanhos e com tarja, do arquivo
+// aberto ao PDF pronto.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { app, deps, open, said, generate, contents, allPages, opaque, ink, words, box, nextOrder, recognized, OPEN } from './helpers/cover-flow.js';
+import { app, deps, open, said, generate, contents, allPages, opaque, ink, words, box, turned, drawn, nextOrder, recognized, OPEN } from './helpers/cover-flow.js';
 import * as media from '../web/js/edit-media.js';
 import { paintEdits } from '../web/js/edits.js';
 import { openPdf, PdfStream } from '../web/js/pdf-reader.js';
+import { inflateWhole } from '../web/js/pdf-usage.js';
+import { openJpeg } from './helpers/app.js';
 import { makeCanvas, jpegOf, reduction } from './helpers/canvas.js';
 import { makeDocx, p, drawing } from './helpers/docx.js';
 import { FINE, faded, loops, reading, signedImage, written } from './helpers/signature.js';
@@ -54,8 +56,8 @@ async function plate(alpha, where, color = [34, 85, 170]) {
 const dense = ([x0, y0, x1, y1], unit) => ink(Array.from({ length: Math.ceil((y1 - y0) / 2) + 1 }, (_, i) => [[x0, y0 + i * 2], [x1, y0 + i * 2]]), 4 * unit);
 
 // ---------- O que a edição cobre e o que ela não toca ----------
-/** De cada ponto da imagem, medido à parte e mais fino que o app: 1, não se vê; 2, a edição nem encosta nele. */
-function veil(edit, page, w, h) {
+/** De cada ponto da imagem, medido à parte e mais fino que o app: 1, não se vê; 2, nenhuma das edições encosta nele. */
+function veil(edits, page, w, h) {
   const item = page.layout?.items.find((each) => each.type === 'image');
   const sheet = item ? page.layout : { width: 595, height: (595 * 4) / 3 };
   const { x, y, w: across } = item ?? { x: 0, y: 0, w: sheet.width };
@@ -69,7 +71,7 @@ function veil(edit, page, w, h) {
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = color;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-      paintEdits(ctx, [edit], sheet, { x: -x * s, y: -y * s - top * fine, width: sheet.width * s, height: sheet.height * s });
+      paintEdits(ctx, [edits].flat(), sheet, { x: -x * s, y: -y * s - top * fine, width: sheet.width * s, height: sheet.height * s });
       return canvas.data;
     });
     for (let v = 0; v < high; v++) {
@@ -361,6 +363,102 @@ for (const [kind, densities, fine, places] of [['word', [5, 8, 12], 10, [10, 10.
         }
       }
       assert.deepEqual(lines, Object.fromEntries(places.map((y) => [y, 0])));
+    });
+  }
+}
+
+// ---------- Tarja e edição na mesma imagem ----------
+const BAR = [30, 30, 130, 60]; // a tarja, em pontos na imagem
+/** Os pontos de todas as imagens do arquivo. */
+async function pixelsIn(bytes) {
+  const doc = await openPdf(bytes);
+  const images = [...doc.entries.keys()].map((num) => doc.object(num)).filter((each) => each instanceof PdfStream && each.dict.get('Subtype')?.value === 'Image');
+  return Promise.all(images.map(async (each) => (each.dict.get('Filter')?.value === 'DCTDecode' ? (await openJpeg(each.data)).data : inflateWhole(each.data, 1e8))));
+}
+/** Uma imagem de 160x120 pontos com listras na área da tarja, em duas versões. */
+const striped = (version, off) => picture(960, 720, (u, v) => {
+  const [x, y] = [u * 160 - off, v * 120 - off];
+  const inside = x > BAR[0] + 0.2 && x < BAR[2] - 0.2 && y > BAR[1] + 0.2 && y < BAR[3] - 0.2;
+  return inside ? Array(3).fill((Math.floor(x / 2) + version) % 2 ? 0 : 255) : AROUND;
+});
+const BARRED = {
+  'imagem do Word': ['word', (canvas) => wordFile(canvas)],
+  'imagem do Editar no Word': ['word'],
+  'imagem do Editar na foto': ['photo'],
+  foto: ['photo', (canvas) => cornerPhoto(canvas)],
+};
+for (const [scene, [kind, fileOf]] of Object.entries(BARRED)) {
+  for (const [name, alpha] of [['opaca', 1], ['translúcida', 0.7]]) {
+    for (const [gap, off, turns] of [[0, 0, 0], [0, 0.24, 0], [-6, 0, 0], ...(kind === 'word' ? [[0, 0, 90], [0, 0.24, 90]] : [])]) {
+      test(`${scene}, edição ${name} e tarja, caso ${gap} e ${off}, giro ${turns}: o que está sob a tarja não muda nada no arquivo`, async () => {
+        const turn = (each) => (turns ? turned(each) : each);
+        const sent = [];
+        for (const version of [0, 1]) {
+          const canvas = striped(version, off);
+          const page = await open(kind, 1, ...(fileOf ? [fileOf(canvas)] : []));
+          page.quad = null;
+          page.rotation = turns;
+          const [x, y] = [40 + off, 82 + off];
+          const edits = [];
+          if (!fileOf) {
+            const id = `listras-${++made}`;
+            storeImage(id, { kind: 'jpeg', width: 960, height: 720, data: jpegOf(canvas), picture: canvas });
+            edits.push(turn({ type: 'image', ...box(40, 82, 200, 202), image: id, turn: turns, order: nextOrder() }));
+          }
+          edits.push(turn(await plate(alpha, [x + BAR[0], y + BAR[3] + gap, x + BAR[2], y + BAR[3] + 25])));
+          page.redactions = [turn({ ...box(x + BAR[0], y + BAR[1], x + BAR[2], y + BAR[3]), order: nextOrder() })];
+          await deps.saveEdits(page, edits);
+          sent.push(await pixelsIn(await generate({ '#margin': 'none', '#quality': 'high' })));
+          assert.match(said(), /Tarja justa demais/);
+        }
+        assert.equal(sent[0].length, sent[1].length);
+        let different = 0;
+        sent[0].forEach((one, i) => {
+          assert.equal(one.length, sent[1][i].length);
+          one.forEach((v, q) => { if (v !== sent[1][i][q]) different++; });
+        });
+        assert.equal(different, 0);
+      });
+    }
+  }
+}
+
+// ---------- Tarja (#85) ----------
+const lowText = (version) => new File([makeDocx({ body: `${p(['SEGREDO77', 'PALAVRA18'][version], { rPr: '<w:color w:val="DC0000"/><w:sz w:val="40"/>' })}${SHEET}` })], 'texto.docx');
+const PLACES = {
+  'texto do Word': ['word', (version) => lowText(version), [34, 78.3, 190.3, 112.3]],
+  'imagem do Word': ['word', (version) => wordFile(striped(version, 0.3)), [70.3, 112.3, 170.3, 142.3]],
+  foto: ['photo', (version) => BARRED.foto[1](striped(version, 0.3)), [70.3, 112.3, 170.3, 142.3]],
+};
+for (const [place, [kind, fileOf, where]] of Object.entries(PLACES)) {
+  for (const color of ['black', 'white']) for (const turns of kind === 'word' ? [0, 90] : [0]) for (const edited of [false, true]) {
+    test(`${place}, tarja ${color === 'black' ? 'preta' : 'branca'} em meio ponto, giro ${turns}, ${edited ? 'com' : 'sem'} edição: a página é a mesma`, async () => {
+      const turn = (each) => (turns ? turned(each) : each);
+      const sent = [];
+      for (const version of [0, 1]) {
+        const page = await open(kind, 1, fileOf(version));
+        page.quad = null;
+        page.rotation = turns;
+        page.redactions = [turn({ ...box(...where), color, order: nextOrder() })];
+        if (edited) { // outra tarja, uma imagem e a edição que cobre a palavra dela
+          const canvas = striped(version, 0.3);
+          Object.assign(canvas.getContext('2d'), { fillStyle: '#dc0000', font: '90px Helvetica' });
+          canvas.getContext('2d').fillText('SEGREDO', 200, 600);
+          const id = `borda-${++made}`;
+          storeImage(id, { kind: 'jpeg', width: 960, height: 720, data: jpegOf(canvas), picture: canvas });
+          const low = turn({ type: 'image', ...box(40, 220, 200, 340), image: id, turn: turns, order: nextOrder() });
+          const bar = turn({ ...box(70.3, 250.3, 170.3, 280.3), color, order: nextOrder() });
+          page.redactions.push(bar);
+          await deps.saveEdits(page, [low, turn(await plate(1, [60, 300, 190, 330]))]);
+        }
+        const bytes = await generate({ '#margin': 'none', '#quality': 'high' });
+        assert.match(said(), place === 'texto do Word' && !edited ? /Tarjas conferidas/ : /Tarja justa demais/);
+        sent.push((await drawn(bytes)).data);
+      }
+      let different = 0;
+      sent[0].forEach((v, q) => { if (v !== sent[1][q]) different++; });
+      assert.equal(sent[0].length, sent[1].length);
+      assert.equal(different, 0);
     });
   }
 }

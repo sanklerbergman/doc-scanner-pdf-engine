@@ -36,7 +36,7 @@ export function orientationOf(bytes) {
 }
 
 // PNG de 8 bits em RGBA, sem filtro: só o que makePng escreve.
-function decodePng(bytes) {
+export function decodePng(bytes) {
   const view = Buffer.from(bytes);
   let width;
   let height;
