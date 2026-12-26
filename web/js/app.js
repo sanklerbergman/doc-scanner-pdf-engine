@@ -2155,6 +2155,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     const pending = pendingNotes(list, groups, covers.some((each) => each.some((cover) => cover?.noticed)), extras);
     const signedOver = !covers.some((each, g) => each.some((cover, p) => [...cover?.rough ?? []].some((place) => { const edit = editsIn(g, p)[place]; return edit.type !== 'image' || imageRecord(edit.image)?.kind === 'flate'; }))) ? '' // imagem, só com transparência
       : t('O texto embaixo da assinatura ou do desenho pode ficar com falhas. Confira o PDF antes de enviar ou ponha a assinatura ou o desenho numa parte livre.');
+    const wroteOver = covers.some((each) => each.some((cover) => cover?.written)) ? t('Um texto posto sobre a imagem cobriu algo que estava escrito nela. O que estava ao lado pode ter saído junto, inteiro ou em parte, e um valor pode ter ficado diferente. Confira os números do PDF antes de enviar.') : '';
     // O cartão mostra o que foi conferido de verdade, como carimbo, e os avisos; o leitor de tela ouve tudo uma vez só,
     // pela região de aviso (que fica escondida na tela com o sucesso: o cartão já diz).
     const checks = [
@@ -2167,8 +2168,8 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       pdfa && 'PDF/A-2b',
       useOcr && scanned.some((page) => page.ocr?.words.length) && t('Texto pesquisável'),
     ].filter(Boolean);
-    showResult(groups, signer, { checks, notes: [pending.hidden, pending.tight, signedOver, hiddenText, asImage, kept, read, unsure, hadText] });
-    announce([ready, pending.hidden, pending.tight, locked, pending.spoken, signedOver, hiddenText, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
+    showResult(groups, signer, { checks, notes: [pending.hidden, pending.tight, signedOver, wroteOver, hiddenText, asImage, kept, read, unsure, hadText] });
+    announce([ready, pending.hidden, pending.tight, locked, pending.spoken, signedOver, wroteOver, hiddenText, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
     ok = true;
   } catch (err) {
     if (cancelled || err instanceof Cancelled) {

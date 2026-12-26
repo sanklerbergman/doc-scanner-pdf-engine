@@ -888,6 +888,7 @@ export default {
   '{n} páginas saem como imagem, sem texto': '{n} pages come out as images, without text',
   'Esta página vai sair como imagem, e o texto dela deixa de ser selecionável.': 'This page will come out as an image, and its text will no longer be selectable.',
   'O texto embaixo da assinatura ou do desenho pode ficar com falhas. Confira o PDF antes de enviar ou ponha a assinatura ou o desenho numa parte livre.': 'Text under the signature or drawing may look damaged. Check the PDF before sending it, or place the signature or drawing in a clear area.',
+  'Um texto posto sobre a imagem cobriu algo que estava escrito nela. O que estava ao lado pode ter saído junto, inteiro ou em parte, e um valor pode ter ficado diferente. Confira os números do PDF antes de enviar.': 'Text placed over the image covered something written on it. What was next to it may have been removed too, fully or in part, and an amount may now read differently. Check the numbers in the PDF before sending it.',
   'Conferindo as edições da página {n} de {total}…': 'Checking the edits on page {n} of {total}…',
   'Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.': "Couldn't check what the edits covered on page {n}: the PDF was not created. Try again.",
   'Não deu para conferir o que as edições taparam na página {n}: o texto não foi copiado. Tente de novo.': "Couldn't check what the edits covered on page {n}: the text was not copied. Try again.",
