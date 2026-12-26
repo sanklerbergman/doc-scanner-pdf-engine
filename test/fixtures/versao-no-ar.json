@@ -1,5 +1,5 @@
 {
-  "version": "5.13.11",
+  "version": "5.13.12",
   "opening": ["all-pages-text.js","all-pages.js","app.js","camera.js","config.js","controls.js","covered.js","drawn-page.js","edit-marks.js","edit-media.js","edit-nudge.js","edit-shapes.js","edit-text.js","edit-types.js","edits.js","filters.js","find-data.js","fonts.js","geometry.js","i18n.js","icc.js","image-source.js","imaging.js","inflate.js","keyboard-panel.js","md5.js","ocr-layer.js","ocr-plan.js","page-cover.js","page-text.js","page-zoom.js","pdf.js","pending-notes.js","pix.js","ranges.js","redact.js","reorder.js","replace-text.js","rubric.js","stamp.js","suggest-name.js","viewer.js","watermark.js"],
   "modules": {
     "all-pages-text.js": {"exports":[],"imports":{"all-pages.js":["addAllPagesOption","spotGrid"],"edit-text.js":["NUMBER_FORMATS","allPagesText","droppedMessage","winAnsiText"],"i18n.js":["t"]},"lazy":{}},
@@ -10,7 +10,7 @@
     "cms.js": {"exports":["readSignedData","signedAttributes","signedData"],"imports":{"asn1.js":["CONTEXT","TAG","context","der","encodeInteger","encodeOid","expect","nullValue","octetString","octets","oid","parse","seq","sequence","set"]},"lazy":{}},
     "config.js": {"exports":["CONFIG"],"imports":{},"lazy":{}},
     "controls.js": {"exports":["focusChoice","hidePasswords","scrollEdges","segmented","setChoice","setupPasswordToggles"],"imports":{},"lazy":{}},
-    "covered.js": {"exports":["findCovered","hideCovered","layersOf","lettersOf","measureSide","paintCovered","paintLayer"],"imports":{"edit-media.js":["underCover"],"edit-text.js":["replacementEdits"],"edits.js":["coversOf","paintEdits","redactEdits","stackLayers"],"fonts.js":["textWidth"],"redact.js":["redactionColor"]},"lazy":{}},
+    "covered.js": {"exports":["findCovered","hideCovered","layersOf","lettersOf","measureSide","paintCovered","paintLayer"],"imports":{"edit-media.js":["underCover"],"edit-text.js":["editTextSize","replacementEdits","textOpacity"],"edits.js":["coversOf","paintEdits","redactEdits","stackLayers"],"fonts.js":["textWidth"],"redact.js":["redactionColor"]},"lazy":{}},
     "document.js": {"exports":["DocxError","describeNotes","drawDocumentPage","openDocument"],"imports":{"docx.js":["DocxError","readDocx"],"fonts.js":["textWidth"],"i18n.js":["plural","t"],"image-crop.js":["cropRegion","croppedOrientation","hasOrientation"],"jpeg-clean.js":["cleanJpeg","composeOrientation","orientationInBox","orientationMatrix","readOrientation","withoutOrientation"],"layout.js":["layoutDocument"],"pdf.js":["readJpegInfo"]},"lazy":{}},
     "docx.js": {"exports":["DocxError","fontFamily","formatNumber","readDocx"],"imports":{"i18n.js":["t"],"image-crop.js":["UNREADABLE","boxIsUnsure","pictureCrop","pictureTurn","turnedBox","vmlCrop","vmlTurn"],"xml.js":["XmlError","element","elements","parseXml"],"zip.js":["ZipError","openZip"]},"lazy":{}},
     "drawn-page.js": {"exports":["requireDrawn"],"imports":{"i18n.js":["t"]},"lazy":{}},
