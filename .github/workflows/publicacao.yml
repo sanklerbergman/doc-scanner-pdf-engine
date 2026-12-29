@@ -23,6 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     # Um PDF que trave o leitor fora de um Worker não pode prender o runner por horas.
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,7 +37,8 @@ jobs:
           node-version: 26
       # Conferência independente dos PDFs que os testes geram (test/helpers/qpdf.js): no CI o qpdf é obrigatório.
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends qpdf && qpdf --version
-      - run: npm test
+      # O npm test em partes que rodam ao mesmo tempo: cada arquivo de teste vai em uma delas.
+      - run: node --test --test-shard=${{ matrix.parte }}/${{ strategy.job-total }} --test-concurrency=3 "test/**/*.test.js"
 
   # Publica web/ no Cloudflare, com os cabeçalhos de web/_headers (configuração em deploy/wrangler.jsonc).
   # O token fica no ambiente "producao", que só libera segredos para a branch main.
