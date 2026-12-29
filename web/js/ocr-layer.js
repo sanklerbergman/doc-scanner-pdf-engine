@@ -28,6 +28,41 @@ export const ocrText = (text) => [...text].map((char) => (winAnsiCode(char) === 
 const hexString = (text) => `<${[...text].map((char) => winAnsiCode(char).toString(16).padStart(2, '0')).join('')}>`;
 
 /**
+ * Onde a camada escreve uma palavra, com os números já arredondados como vão no arquivo.
+ * @param {import('./ocr.js').OcrWord[]} words
+ * @param {number} i qual delas
+ * @param {{box: number[], rotate: number, width: number, height: number}} area como em ocrLayer
+ * @returns {{text: string, size: string, scale: string, matrix: string, x: string, y: string}}
+ */
+function place(words, i, { box, rotate, width, height }) {
+  const [x1, y1] = box;
+  const [a, b, c, d] = uprightMatrix(rotate);
+  const word = words[i];
+  const next = word.last ? null : words[i + 1];
+  const text = ocrText(word.text) + (next ? ' ' : '');
+  const size = Math.max(1, word.size * height);
+  // Página torta: as medidas ao longo da linha são as da imagem endireitada (straight, ocr.js).
+  const at = word.angle ? word.straight : word;
+  const x0 = clamp(at.x0);
+  const end = clamp(next ? Math.max(at.x1, (next.angle ? next.straight : next).x0) : at.x1);
+  const natural = textWidth(text, OCR_FONT, size);
+  const scale = natural > 0 ? Math.min(1000, Math.max(1, (100 * (end - x0) * width) / natural)) : 100;
+  const out = { text, size: num(size), scale: num(scale) };
+  if (word.angle) {
+    // O começo da linha de base volta para a imagem como ela está (torta), e o texto vai inclinado junto, para
+    // a seleção cair em cima da palavra.
+    const [u, v] = unskew(x0 * width, clamp(at.baseline) * height, word.angle, width, height);
+    const [x, y] = visibleToPdf(box, rotate, Math.min(width, Math.max(0, u)), Math.min(height, Math.max(0, v)));
+    return { ...out, matrix: tiltMatrix(word.angle, [a, b, c, d]), x: num(x), y: num(y) };
+  }
+  // Sem giro, a conta é a de sempre (o PDF das fotos sai igual ao de antes).
+  const [x, y] = rotate
+    ? visibleToPdf(box, rotate, x0 * width, clamp(word.baseline) * height)
+    : [x1 + x0 * width, y1 + (1 - clamp(word.baseline)) * height];
+  return { ...out, matrix: `${a} ${b} ${c} ${d}`, x: num(x), y: num(y) };
+}
+
+/**
  * Camada de texto invisível (3 Tr): cada palavra na posição em que aparece na imagem. O tamanho da letra sai da
  * altura da linha, e a largura é ajustada com Tz para a seleção cair em cima da palavra. Entre as palavras da
  * mesma linha vai um espaço, esticado até a próxima, para copiar e colar sair com espaços. Na página torta (palavra
@@ -44,37 +79,53 @@ export function ocrLayer(words, { box, rotate = 0, ...exact }, fontName) {
   const sideways = rotate % 180 !== 0;
   const width = exact.width ?? (sideways ? y2 - y1 : x2 - x1);
   const height = exact.height ?? (sideways ? x2 - x1 : y2 - y1);
-  const [a, b, c, d] = uprightMatrix(rotate);
   const ops = ['BT', '3 Tr'];
   let tf = '';
   let tz = '100';
-  words.forEach((word, i) => {
-    const next = word.last ? null : words[i + 1];
-    const text = ocrText(word.text) + (next ? ' ' : '');
-    const size = Math.max(1, word.size * height);
-    // Página torta: as medidas ao longo da linha são as da imagem endireitada (straight, ocr.js).
-    const at = word.angle ? word.straight : word;
-    const x0 = clamp(at.x0);
-    const end = clamp(next ? Math.max(at.x1, (next.angle ? next.straight : next).x0) : at.x1);
-    const natural = textWidth(text, OCR_FONT, size);
-    const scale = natural > 0 ? Math.min(1000, Math.max(1, (100 * (end - x0) * width) / natural)) : 100;
-    const font = `${fontName} ${num(size)} Tf`;
+  words.forEach((_, i) => {
+    const { text, size, scale, matrix, x, y } = place(words, i, { box, rotate, width, height });
+    const font = `${fontName} ${size} Tf`;
     if (font !== tf) ops.push((tf = font));
-    if (num(scale) !== tz) ops.push(`${(tz = num(scale))} Tz`);
-    if (word.angle) {
-      // O começo da linha de base volta para a imagem como ela está (torta), e o texto vai inclinado junto, para
-      // a seleção cair em cima da palavra.
-      const [u, v] = unskew(x0 * width, clamp(at.baseline) * height, word.angle, width, height);
-      const [x, y] = visibleToPdf(box, rotate, Math.min(width, Math.max(0, u)), Math.min(height, Math.max(0, v)));
-      ops.push(`${tiltMatrix(word.angle, [a, b, c, d])} ${num(x)} ${num(y)} Tm ${hexString(text)} Tj`);
-      return;
-    }
-    // Sem giro, a conta é a de sempre (o PDF das fotos sai igual ao de antes).
-    const [x, y] = rotate
-      ? visibleToPdf(box, rotate, x0 * width, clamp(word.baseline) * height)
-      : [x1 + x0 * width, y1 + (1 - clamp(word.baseline)) * height];
-    ops.push(`${a} ${b} ${c} ${d} ${num(x)} ${num(y)} Tm ${hexString(text)} Tj`);
+    if (scale !== tz) ops.push(`${(tz = scale)} Tz`);
+    ops.push(`${matrix} ${x} ${y} Tm ${hexString(text)} Tj`);
   });
   ops.push('ET');
   return ops.join('\n');
+}
+
+// Quando o PDF.js junta uma palavra à anterior num trecho só (getTextContent), em tamanhos da letra: o vão entre as duas, da
+// menor sobreposição ao maior espaço, e quanto a linha de base pode variar.
+const JOIN = { overlap: -0.2, touching: 0.03, tight: 0.102, wide: 0.6, drift: 0.25 };
+
+/**
+ * O lugar de cada palavra da camada no texto que o PDF.js lê de uma página sem giro (pageTexts, em pdf-render.js). A
+ * palavra que ele junta à anterior tem a altura do começo do trecho e leva o vão entre as duas.
+ * @param {import('./ocr.js').OcrWord[]} words
+ * @param {{x: number, y: number, w: number, h: number}} at onde a imagem fica na página, em pontos
+ * @param {{width: number, height: number}} page
+ * @returns {Array<{str: string, x0: number, y0: number, x1: number, y1: number, quad?: number[][]}>} de 0 a 1 na página
+ */
+export function layerBoxes(words, at, page) {
+  const area = { box: [at.x, at.y, at.x + at.w, at.y + at.h], rotate: 0, width: at.w, height: at.h };
+  let before = null; // a palavra anterior: onde ela acaba, a linha de base dela e a do começo do trecho
+  return words.map((word, i) => {
+    const placed = place(words, i, area);
+    const [size, x, y] = [placed.size, placed.x, placed.y].map(Number);
+    const long = (textWidth(ocrText(word.text), OCR_FONT, size) * Number(placed.scale)) / 100;
+    if (word.angle) {
+      before = null;
+      const [a, b, c, d] = placed.matrix.split(' ').map(Number);
+      const quad = [[0, -0.2], [long, -0.2], [long, 0.8], [0, 0.8]]
+        .map(([s, t]) => [(x + a * s + c * t * size) / page.width, (page.height - y - b * s - d * t * size) / page.height]);
+      const [xs, ys] = [quad.map(([u]) => u), quad.map(([, v]) => v)];
+      return { str: word.text, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), quad };
+    }
+    const gap = before && (x - before.end) / size;
+    const joined = before && before.size === size && gap >= JOIN.overlap && gap <= JOIN.wide && Math.abs(y - before.y) <= JOIN.drift * size
+      && !(before.space && gap > JOIN.touching && gap <= JOIN.tight);
+    const base = joined ? before.base : y;
+    const from = joined ? Math.min(x, before.end) : x;
+    before = { end: x + long, y, base, size, space: placed.text.endsWith(' ') };
+    return { str: word.text, x0: from / page.width, y0: (page.height - base - size * 0.8) / page.height, x1: (x + long) / page.width, y1: (page.height - base + size * 0.2) / page.height };
+  });
 }

@@ -186,6 +186,32 @@ export function filterWords(words, rects) {
   return out;
 }
 
+/**
+ * As palavras do OCR que vão na camada de texto do PDF: sai só a que a conferência (textUnderRedactions) acusaria.
+ * @param {import('./ocr.js').OcrWord[]} words as que ficaram (filterWords)
+ * @param {(words: import('./ocr.js').OcrWord[]) => object[]} boxesOf o lugar de cada uma no PDF (layerBoxes, em ocr-layer.js)
+ * @param {Array<{x0: number, y0: number, x1: number, y1: number}>} rects tarjas nas medidas dessas caixas
+ */
+export function writableWords(words, boxesOf, rects) {
+  if (!rects?.length) return words;
+  const areas = rects.map(({ x0, y0, x1, y1 }) => ({ x0, y0, x1, y1 }));
+  const gone = new Set();
+  // As que ficam: a que vem antes de uma que saiu fecha a linha (filterWords).
+  const left = () => words.flatMap((word, i) => (gone.has(i) ? [] : [!word.last && gone.has(i + 1) ? { ...word, last: true } : word]));
+  const accused = () => {
+    const boxes = boxesOf(left());
+    const under = new Set(textUnderRedactions(boxes, areas));
+    return under.size ? words.map((_, i) => i).filter((i) => !gone.has(i)).filter((_, k) => under.has(boxes[k])) : [];
+  };
+  // Sem uma palavra, o trecho dela muda: confere de novo até não sobrar nenhuma, e devolve a que já pode ficar.
+  for (let list = accused(); list.length; list = accused()) for (const i of list) gone.add(i);
+  for (const i of [...gone]) {
+    gone.delete(i);
+    if (accused().length) gone.add(i);
+  }
+  return gone.size ? left() : words;
+}
+
 // Caixa que cobre duas palavras vizinhas e o espaço entre elas.
 const span = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
 

@@ -7,7 +7,8 @@ import { pixPayload } from './pix.js';
 import { CONFIG } from './config.js';
 import { LANG, LOCALE, t, plural } from './i18n.js';
 import { parseRanges } from './ranges.js';
-import { paintRedactions, rotateRedactions, toUnrotated, toRotatedRects, redactLayout, filterWords, textUnderRedactions } from './redact.js';
+import { paintRedactions, rotateRedactions, toUnrotated, toRotatedRects, redactLayout, filterWords, writableWords, textUnderRedactions } from './redact.js';
+import { layerBoxes } from './ocr-layer.js';
 import { findInPieces, padRect, TYPE_LABELS } from './find-data.js';
 import { textTargets, familyOf } from './replace-text.js';
 import { plainText, linesText, documentText, looksLikeForm } from './page-text.js';
@@ -2469,11 +2470,12 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     await Promise.all(reading);
     if (useOcr) {
       list.forEach((page, i) => {
-        for (const built of pages[i].values()) if (built.jpeg && page.ocr?.words.length) built.ocr = page.ocr.words;
+        for (const built of pages[i].values()) if (built.jpeg && page.ocr?.words.length) built.ocr = layerWords(page, page.ocr.words, built);
         // A leitura já é sem o que as edições da página taparam; o que as de "em todas as páginas" tapam sai aqui.
         for (const [cover, edits] of page.ocr?.words.length ? coveredIn(i) : []) {
           const target = fused.get(cover);
-          if (target.jpeg) target.ocr = cover === hiddenOf(page) ? page.ocr.words : wordsLeft(page, page.ocr.words, page.ocr.size, { cover, edits, since: readCover(page) });
+          if (!target.jpeg) continue;
+          target.ocr = layerWords(page, cover === hiddenOf(page) ? page.ocr.words : wordsLeft(page, page.ocr.words, page.ocr.size, { cover, edits, since: readCover(page) }), target);
         }
       });
     }
@@ -2974,6 +2976,18 @@ async function rewriteImage(page, item, areas, cover) {
   }
 }
 
+// As tarjas na página montada, de 0 a 1: na foto, elas são medidas na imagem, que fica dentro da página (com margem).
+function barsOn(page, { width, height, box: picture, ocrBox: box = picture }) {
+  return !box ? barsOf(page) : barsOf(page).map((rect) => ({
+    ...rect,
+    x0: (box.x + rect.x0 * box.w) / width, x1: (box.x + rect.x1 * box.w) / width,
+    y0: (height - box.y - box.h + rect.y0 * box.h) / height, y1: (height - box.y - box.h + rect.y1 * box.h) / height,
+  }));
+}
+
+// As palavras do OCR que entram na camada de texto da página montada: sem as que a conferência acusaria (writableWords).
+const layerWords = (page, words, built) => writableWords(words, (list) => layerBoxes(list, built.ocrBox ?? built.box, built), barsOn(page, built));
+
 /**
  * Conferência das tarjas no PDF montado: o PDF.js lê o texto das páginas tarjadas, e nada pode estar sob uma
  * tarja. Sem o PDF.js (sem rede e sem cache), não dá para conferir, e o PDF também não sai.
@@ -2998,17 +3012,9 @@ async function checkRedactions(bytes, sources, built, file, files) {
     if (!page.redactions?.length) continue;
     // Foto e página de PDF tarjada: as tarjas ficam na imagem, que fica dentro da página (com margem). O texto das
     // edições criadas depois de uma tarja vai por cima dela (#52) e não conta, como o escrito na própria tarja.
-    const { width, height, edits = all ?? [] } = built[n];
-    const box = built[n].ocrBox ?? built[n].box;
+    const { edits = all ?? [] } = built[n];
     const above = (rect) => edits.filter((edit) => typeof edit.text === 'string' && isAbove(edit, rect)).map((edit) => edit.text);
-    const rects = barsOf(page).map((rect) => ({
-      ...rect,
-      above: above(rect),
-      ...(box ? {
-        x0: (box.x + rect.x0 * box.w) / width, x1: (box.x + rect.x1 * box.w) / width,
-        y0: (height - box.y - box.h + rect.y0 * box.h) / height, y1: (height - box.y - box.h + rect.y1 * box.h) / height,
-      } : {}),
-    }));
+    const rects = barsOn(page, built[n]).map((rect, i) => ({ ...rect, above: above(barsOf(page)[i]) }));
     if (textUnderRedactions(texts.get(n) ?? [], rects).length) {
       throw redactionError(t('A conferência achou texto sob uma tarja na página {n}: o PDF não foi gerado. Avise a gente, por favor.', { n: state.pages.indexOf(page) + 1 }));
     }

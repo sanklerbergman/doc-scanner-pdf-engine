@@ -13,7 +13,7 @@ import { setupPageZoom, MAX as ZOOM_MAX } from './page-zoom.js';
 import { targetAt, replacementMark, fitMark, isSwapMark, applyMarkText } from './replace-text.js';
 import { nudgeControls, nudgeOf } from './edit-nudge.js';
 import { wordCount } from './page-text.js';
-import { redactNote as noteFor } from './pending-notes.js';
+import { redactNote as noteFor, ROOM_NOTE } from './pending-notes.js';
 import { t, plural } from './i18n.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
@@ -178,9 +178,29 @@ export function setupViewer({
     copying?.abort();
     copying = null;
     hint.classList.remove('tall');
+    fitHint('');
     stopReplacing();
     return ++token;
   }
+
+  // A dica fica alta o bastante para o aviso mais comprido desta tela desde a abertura até trocar de tela: quando o aviso
+  // chega, no meio de um arrasto ou não, a foto não muda de tamanho.
+  let longest = '';
+  let measured = 0; // a largura da dica na medida
+  function fitHint(text) {
+    longest = text;
+    hint.style.minHeight = '';
+    if (!text) return;
+    const said = hint.textContent;
+    hint.textContent = text;
+    measured = hint.clientWidth;
+    hint.style.minHeight = `${hint.scrollHeight + hint.offsetHeight - hint.clientHeight}px`;
+    hint.textContent = said;
+  }
+  // O aparelho virou, ou a janela mudou de tamanho.
+  new ResizeObserver(() => requestAnimationFrame(() => {
+    if (longest && hint.clientWidth !== measured) fitHint(longest);
+  })).observe(dialog, { box: 'border-box' });
 
   // Título da tela cheia: o longo ("Tarjas: Página 2 de 10") e, no celular, o curto ("Tarjar · 2/10", css/style.css),
   // que cabe ao lado do zoom e do X (#36). Os números vêm do rótulo da página ("Página 2 de 10" ou "Page 2 of 10").
@@ -229,6 +249,7 @@ export function setupViewer({
     image.src = page.thumbUrl; // aparece na hora; a versão nítida entra em seguida
     image.alt = t('{label}, como vai sair no PDF', { label });
     const message = typeof note === 'string' ? note : '';
+    fitHint(message || viewHint(page) || (page.redactions?.length || page.edits?.length ? ROOM_NOTE() : ''));
     hint.textContent = message || t('Carregando em alta qualidade…');
     try {
       const blob = await renderProcessed(page);
