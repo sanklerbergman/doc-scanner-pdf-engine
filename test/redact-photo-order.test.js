@@ -2,7 +2,8 @@
 // cor só, a dela, e o arquivo não muda com o que estava ali.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deps, open, add, generate, contents, box, nextOrder, opaque } from './helpers/cover-flow.js';
+import { deps, open, add, generate, contents, box, nextOrder, opaque, recognized, scan, isRed } from './helpers/cover-flow.js';
+import { openPdf, PdfStream } from '../web/js/pdf-reader.js';
 import { flateImage, storeImage } from '../web/js/edit-media.js';
 import { makeCanvas, jpegOf } from './helpers/canvas.js';
 
@@ -34,6 +35,13 @@ function off({ width, height, data }, bars) {
     if (last && [0, 1, 2].some((c) => data[(y * width + x) * 4 + c] !== COLORS[last.color])) n++;
   }
   return n;
+}
+
+/** Cada objeto do PDF, em texto. */
+async function objects(bytes) {
+  const doc = await openPdf(bytes);
+  const plain = (value) => JSON.stringify(value, (_, v) => (v instanceof Map ? [...v] : v instanceof Uint8Array ? Buffer.from(v).toString('latin1') : v));
+  return [...doc.entries.keys()].map((num) => { const value = doc.object(num); return value instanceof PdfStream ? `${num} ${plain(value.dict)} ${Buffer.from(value.data).toString('base64')}` : `${num} ${plain(value)}`; });
 }
 
 const [X0, Y0, X1, Y1] = OVER;
@@ -84,14 +92,29 @@ test('filtro Documento: a tarja sai lisa na imagem do PDF', async () => {
   await check({ size: [900, 1200], bars: BARS['uma preta'], filter: 'document' });
 });
 test('tarja repetida em todas as páginas: lisa também na outra foto', async () => { await check({ size: [240, 320], bars: BARS['uma preta'], everywhere: true }); });
-test('foto que vira uma imagem só com as edições: a tarja sai lisa', async () => {
-  const page = await open('photo');
-  const edits = [await number('8', 'algarismo-junto'), opaque(36, 78, 160, 110)];
-  page.redactions = [bar(OVER, 'black')];
-  await deps.saveEdits(page, edits);
-  const { pictures } = await contents(await generate({ '#margin': 'none' }));
-  assert.equal(page.cover.value.quiet, false);
-  assert.equal(off(pictures.at(-1), page.redactions), 0);
+test('foto com texto sob uma imagem opaca: a tarja sai lisa, e o arquivo não muda com esse texto', async () => {
+  const sent = [];
+  for (const text of ['SEGREDO77', 'PALAVRA18']) {
+    const canvas = scan();
+    const ctx = canvas.getContext('2d'); // 3 pontos da imagem por ponto da página, já na escala
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(30, 76, 240, 34);
+    Object.assign(ctx, { fillStyle: 'rgb(220 0 0)', font: '20px Helvetica' });
+    ctx.fillText(text, 40, 100);
+    const page = await open('photo', 1, new File([jpegOf(canvas)], 'foto.jpg', { type: 'image/jpeg' }));
+    page.redactions = [bar(OVER, 'black')];
+    await deps.saveEdits(page, [await number('8', `algarismo-junto-${++made}`), opaque(36, 78, 160, 110)]);
+    const bytes = await generate({ '#margin': 'none' });
+    assert.ok(recognized(page));
+    const { pictures, has } = await contents(bytes);
+    const whole = pictures.reduce((a, b) => (b.width * b.height > a.width * a.height ? b : a));
+    assert.equal(off(whole, page.redactions), 0);
+    assert.ok(pictures.length >= 2 && !has(text));
+    assert.equal(pictures.reduce((n, { data }) => { for (let q = 0; q < data.length; q += 4) n += isRed(data[q], data[q + 1], data[q + 2]); return n; }, 0), 0, 'em nenhuma imagem');
+    sent.push(await objects(bytes));
+  }
+  assert.ok(sent[0].length > 5);
+  assert.deepEqual(sent[0], sent[1], 'nenhum objeto muda');
 });
 test('tarja sobre parte do algarismo: lisa, e o resto do PNG continua no arquivo', async () => {
   const [one, other] = [await pdfOf('1', { size: [900, 1200], bars: [[[X0, Y0, X1, 200], 'black']] }), await pdfOf('8', { size: [900, 1200], bars: [[[X0, Y0, X1, 200], 'black']] })];

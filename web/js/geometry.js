@@ -280,7 +280,7 @@ export function quadAspect(quad, imageWidth, imageHeight) {
 }
 
 // Coeficientes da transformação projetiva que leva o retângulo (0..width, 0..height) ao quad.
-function homography(quad, width, height) {
+export function homography(quad, width, height) {
   const from = [[0, 0], [width, 0], [width, height], [0, height]];
   // Sistema 8×8: para cada canto, x' = (a·x + b·y + c) / (g·x + h·y + 1), e o mesmo para y'.
   const m = [];

@@ -10,5 +10,6 @@ const app = readFileSync(new URL('../../web/js/app.js', import.meta.url), 'utf8'
 const layout = /\nconst shownLayout = [^]*?\n\};\n/.exec(app)[0];
 const rewrite = /\nasync function rewriteImage\([^\n]*\{\n[^]*?\n\}\n/.exec(app)[0];
 const redact = /\nasync function redactDocumentPage\([^\n]*\{\n[^]*?\n\}\n/.exec(app)[0];
-export const redactDocumentPage = new Function('redactLayout', 'toUnrotated', 'paintRedactions', 'canvasToBlob', 'readJpegInfo', 'jpegQuality', 'newCanvas', 'redactionError', 't', 'state', `${layout}${rewrite}${redact}; return redactDocumentPage;`)(
-  redactLayout, toUnrotated, paintRedactions, canvasToBlob, readJpegInfo, jpegQuality, (width, height) => Object.assign(document.createElement('canvas'), { width, height }), (message) => new Error(message), (text) => text, { pages: [] });
+export const redactDocumentPage = new Function('redactLayout', 'toUnrotated', 'paintRedactions', 'canvasToBlob', 'readJpegInfo', 'jpegQuality', 'newCanvas', 'redactionError', 't', 'state', 'cleanLayout', 'barsOf', `${layout}${rewrite}${redact}; return redactDocumentPage;`)(
+  redactLayout, toUnrotated, paintRedactions, canvasToBlob, readJpegInfo, jpegQuality, (width, height) => Object.assign(document.createElement('canvas'), { width, height }), (message) => new Error(message), (text) => text, { pages: [] },
+  async (page) => page.layout, (page) => page.redactions ?? []); // aqui, só o lugar da tarja: a margem tem os testes dela

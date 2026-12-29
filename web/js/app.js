@@ -1,5 +1,5 @@
 import { buildPdf, layoutPage, readJpegInfo, redactedEdits } from './pdf.js';
-import { FILTERS, decodeFile, detectQuad, renderPage, renderPageAsync, canvasToBlob } from './imaging.js';
+import { FILTERS, decodeFile, detectQuad, drawnSize, renderPage, renderPageAsync, canvasToBlob } from './imaging.js';
 import { setupViewer } from './viewer.js';
 import { quadSize, unskewRect } from './geometry.js';
 import { setupCamera } from './camera.js';
@@ -24,8 +24,10 @@ import { segmented, setChoice, focusChoice, hidePasswords, setupPasswordToggles,
 import './all-pages-text.js'; // numeração, cabeçalho e rodapé (fase 2)
 import './watermark.js'; // marca d'água em todas as páginas (fase 3)
 import { forgetMedia, imageRecord, keepImages } from './edit-media.js';
-import { pendingNotes, coverNote, redactNote, hasImage } from './pending-notes.js';
-import { findCovered, hideCovered, measureSide, paintCovered, canCover, shownLetters, layoutLetters, keepWords, coveredLayout, paintItem, hideImages, hideSize, hiddenKey, jpegQuality, flattenEdits, textLeft } from './page-cover.js';
+import { pendingNotes, coverNote, redactNote, hasImage, ROOM_NOTE } from './pending-notes.js';
+import { findCovered, hideCovered, measureSide, paintCovered, canCover, shownLetters, layoutLetters, keepWords, coveredLayout, paintItem, hideImages, cleanImages, ownSize, imageUnit, textOver, inkIn, addWritten, hideSize, hiddenKey, jpegQuality, flattenEdits, textLeft } from './page-cover.js';
+import { MARGIN, hides, hidesLetters, hiddenParts, cleanPicture, mapOf, joinImages, meets, subtract } from './page-clean.js';
+import { sourceMap, grownRect, clearAreas } from './clear-area.js';
 import { requireDrawn } from './drawn-page.js';
 import './rubric.js'; // rubrica em todas as páginas (fase 4)
 
@@ -472,7 +474,9 @@ async function addPdfFile(file) {
 }
 
 async function refreshThumb(page) {
+  await updateClean(page);
   await updateCover(page);
+  await updateRoom(page);
   const blob = page.kind === 'pdf'
     ? await drawPdfPage(page, THUMB_SIDE)
     : isDocument(page)
@@ -485,9 +489,11 @@ async function refreshThumb(page) {
 // Miniatura da foto: a imagem recortada, filtrada e girada; com edição, a folha inteira (photoOnSheet). Guarda o
 // tamanho da imagem (page.shape): a proporção dela decide a folha (photoSheet).
 async function photoThumb(page) {
-  const picture = renderPage(page.preview, page.preview.width, page.preview.height, {
-    rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: THUMB_SIDE, redactions: page.redactions,
+  const clean = cleanPhoto(page, { source: page.preview, width: page.preview.width, height: page.preview.height }, { maxSide: THUMB_SIDE });
+  const picture = renderPage(clean.source, clean.width, clean.height, {
+    rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: THUMB_SIDE, redactions: barsOf(page),
   });
+  clean.release();
   page.shape = { width: picture.width, height: picture.height };
   if (!page.edits?.length) writeOnPicture(picture, page);
   const canvas = page.edits?.length ? photoOnSheet(picture, page, THUMB_SIDE) : picture;
@@ -541,8 +547,8 @@ function photoOnSheet(picture, page, maxSide, { edits = true, redact = true } = 
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(picture, sheet.image.x * scale, sheet.image.y * scale, sheet.image.w * scale, sheet.image.h * scale);
   const cover = redact && edits && coverOf(page);
-  if (cover) paintCovered(ctx, cover, { page: sheet, edits: page.edits, redactions: sheetRects(page.redactions, sheet) });
-  else if (redact) paintStack(ctx, edits ? page.edits : [], sheetRects(page.redactions, sheet), sheet);
+  if (cover) paintCovered(ctx, cover, { page: sheet, edits: editsOf(page), redactions: sheetRects(barsOf(page), sheet) });
+  else if (redact) paintStack(ctx, edits ? editsOf(page) : [], sheetRects(barsOf(page), sheet), sheet);
   else if (edits) paintEdits(ctx, page.edits, sheet);
   return canvas;
 }
@@ -553,9 +559,461 @@ function paintOver(canvas, page, { redact = true, edits = true } = {}) {
   const ctx = canvas.getContext('2d');
   const size = visibleSize(page);
   const cover = redact && edits && coverOf(page);
-  if (cover) paintCovered(ctx, cover, { page: size, edits: page.edits, redactions: page.redactions });
-  else if (redact) paintStack(ctx, edits ? page.edits : [], page.redactions, size);
+  if (cover) paintCovered(ctx, cover, { page: size, edits: editsOf(page), redactions: barsOf(page) });
+  else if (redact) paintStack(ctx, edits ? editsOf(page) : [], barsOf(page), size);
   else if (edits) paintEdits(ctx, page.edits, size);
+}
+
+// ---------- O que sai dos pixels (#87) ----------
+// Antes de reduzir, recortar e filtrar, sai da imagem original o que as tarjas e as edições escondem, com a margem
+// (page-clean.js). A tarja é pintada até o fim da margem (barsOf), na prévia e no PDF.
+
+const pageKey = (page) => [page.id, page.rotation, page.quad ?? null, els.pageSize.value, els.margin.value, page.doc?.form?.pageVersion(page.index) ?? 0, page.redactions ?? []];
+const keyOfClean = (page, edits = page.edits) => JSON.stringify([...pageKey(page), barsOf(page), (edits ?? []).filter(hides), everyHiding(page), storedOf(page)]);
+// A base da medida das edições: a página já sem o que elas escondem. extra: as de "em todas as páginas".
+const baseKey = (page, extra = []) => coverBaseKey(page) + JSON.stringify([barsOf(page), page.kind === 'pdf' ? [] : [...page.edits ?? [], ...extra].filter(hides)]);
+// As imagens postas que o aparelho só limpa na cópia guardada (ownSize).
+const storedOf = (page) => (page.edits ?? []).filter((edit) => edit.type === 'image' && imageRecord(edit.image)?.stored).map((edit) => edit.image);
+
+// As edições de "em todas as páginas" desta página, uma lista para cada jeito como ela sai (allPagesByPage).
+let everyPage = null;
+function everyOf(page) {
+  if (!allPages.active()) return [];
+  if (!everyPage) {
+    everyPage = allPagesByPage();
+    queueMicrotask(() => { everyPage = null; }); // vale só para as contas seguidas
+  }
+  return [...everyPage.get(page)?.values() ?? []];
+}
+// As que escondem, todas juntas: a leitura do OCR é uma só para todos os arquivos.
+const everyHiding = (page) => [...new Map(everyOf(page).flat().filter(hides).map((edit) => [JSON.stringify(edit), edit])).values()];
+
+// Da página do Word como aparece, de 0 a 1, aos pixels de uma imagem dela.
+function itemMap({ layout, rotation }, item, { width, height }) {
+  return (point) => {
+    const { x0, y0 } = toUnrotated([{ x0: point[0], y0: point[1], x1: point[0], y1: point[1] }], rotation)[0];
+    return [((x0 * layout.width - item.x) / item.w) * width, ((y0 * layout.height - item.y) / item.h) * height];
+  };
+}
+
+// As imagens da página, onde a tarja é marcada: de 0 a 1 na foto ou na página como aparece. grow: a tarja com a margem dali.
+function picturesOf(page) {
+  const list = [];
+  let sheet = null;
+  if (isPhoto(page)) {
+    const map = sourceMap({ width: page.width, height: page.height }, page);
+    sheet = photoSheet(drawnSize(page.width, page.height, page));
+    list.push({ area: { x0: 0, y0: 0, x1: 1, y1: 1 }, grow: (rect) => grownRect(rect, map, MARGIN) });
+  } else {
+    for (const group of isDocument(page) ? layoutImages(page) : page.images?.key === imagesKey(page) ? page.images.list : []) {
+      const [box] = group.boxes;
+      const map = box.item ? itemMap(page, box.item, box.item.size) : ([u, v]) => [((u - box.x0) / (box.x1 - box.x0)) * box.across, ((v - box.y0) / (box.y1 - box.y0)) * box.down];
+      list.push({ area: group, grow: group.boxes.length === 1 ? (rect) => grownRect(rect, map, MARGIN) : (rect) => widened(rect, reachOf(page, group)) });
+    }
+  }
+  for (const edit of page.edits ?? []) {
+    const record = edit.type === 'image' && imageRecord(edit.image);
+    if (!record) continue;
+    const own = mapOf(imageUnit(edit, ownSize(record)));
+    if (!sheet) { list.push({ area: edit, grow: (rect) => grownRect(rect, own, MARGIN), edit }); continue; }
+    const { image, width, height } = sheet;
+    const map = ([u, v]) => own([(image.x + u * image.w) / width, (image.y + v * image.h) / height]);
+    list.push({ edit, grow: (rect) => grownRect(rect, map, MARGIN), area: onPhoto(edit, sheet) });
+  }
+  return list;
+}
+
+// Uma caixa da folha na foto, de 0 a 1.
+const onPhoto = ({ x0, y0, x1, y1 }, { width, height, image }) => ({ x0: (x0 * width - image.x) / image.w, x1: (x1 * width - image.x) / image.w, y0: (y0 * height - image.y) / image.h, y1: (y1 * height - image.y) / image.h });
+const widened = ({ x0, y0, x1, y1 }, [across, down]) => ({ x0: Math.max(0, x0 - across), y0: Math.max(0, y0 - down), x1: Math.min(1, x1 + across), y1: Math.min(1, y1 + down) });
+
+// As imagens de uma página do Word (joinImages).
+const layoutImages = (page) => joinImages(page.layout.items.flatMap((item) => {
+  if (item.type !== 'image' || !item.size) return [];
+  const { width, height } = item.size;
+  const sideways = page.rotation % 180 !== 0;
+  return [{ ...imageArea(page, item), across: sideways ? height : width, down: sideways ? width : height, item }];
+}));
+
+// As imagens de um grupo em que algo foi escondido, e a margem dele na página: a da de pixels maiores entre elas.
+const touchedIn = (page, group) => {
+  const hiding = [...page.redactions ?? [], ...(page.edits ?? []).filter(hides), ...everyHiding(page)];
+  return group.boxes.filter((box) => hiding.some((each) => meets(each, box)));
+};
+function reachOf(page, group) {
+  const boxes = touchedIn(page, group);
+  return [Math.max(0, ...boxes.map((box) => (MARGIN * (box.x1 - box.x0)) / box.across)), Math.max(0, ...boxes.map((box) => (MARGIN * (box.y1 - box.y0)) / box.down))];
+}
+
+// As tarjas da página como são pintadas, uma lista de caixas para cada uma, na ordem de page.redactions. Sobre uma imagem, cobrem
+// também a margem, sem sair dela nem passar por cima do texto que fica: ali a margem fica só apagada.
+function shownBars(page) {
+  const rects = page.redactions ?? [];
+  if (!rects.length) return [];
+  const every = everyOf(page);
+  const key = JSON.stringify([pageKey(page), page.edits ?? [], every, page.images?.key ?? '', storedOf(page)]);
+  if (page.bars?.key === key) return page.bars.shown;
+  const pictures = picturesOf(page);
+  const areas = rects.map((rect) => pictures.filter(({ area, edit }) => meets(rect, area) && !(edit && isAbove(edit, rect))).map(({ area, grow }) => {
+    const grown = grow(rect);
+    const inside = rect.x0 >= area.x0 - 1e-9 && rect.x1 <= area.x1 + 1e-9 && rect.y0 >= area.y0 - 1e-9 && rect.y1 <= area.y1 + 1e-9;
+    return { inside, x0: Math.max(area.x0, grown.x0), y0: Math.max(area.y0, grown.y0), x1: Math.min(area.x1, grown.x1), y1: Math.min(area.y1, grown.y1) };
+  }));
+  const texts = textsOver(page, areas.flat(), every);
+  const shown = rects.map((rect, place) => {
+    if (!areas[place].length) return [rect];
+    const out = areas[place].reduce((box, area) => ({ x0: Math.min(box.x0, area.x0), y0: Math.min(box.y0, area.y0), x1: Math.max(box.x1, area.x1), y1: Math.max(box.y1, area.y1) }), rect);
+    const apart = [
+      ...texts.filter((run) => !(run.edit && isAbove(run.edit, rect) && legibleOn(run.edit, rect) && texts.some(({ edit, ...box }) => edit === run.edit && meets(box, rect)))),
+      ...rects.filter((other, i) => i !== place && (rect.text || other.text || (rect.color ?? 'black') !== (other.color ?? 'black'))),
+    ].filter((box) => meets(box, out));
+    if (!apart.length && areas[place].every(({ inside }) => inside)) {
+      const [w, h] = [out.x1 - out.x0, out.y1 - out.y0];
+      return [{ ...rect, ...out, ...(rect.text ? { room: [(rect.x0 - out.x0) / w, (rect.y0 - out.y0) / h, (rect.x1 - out.x0) / w, (rect.y1 - out.y0) / h] } : {}) }];
+    }
+    const extra = { ...(rect.color ? { color: rect.color } : {}), ...(rect.order === undefined ? {} : { order: rect.order }) };
+    return [...subtract(areas[place], apart).map((box) => ({ ...box, ...extra })), rect];
+  });
+  page.bars = { key, shown, list: shown.flat() };
+  return shown;
+}
+// Todas as caixas, uma atrás da outra.
+const barsOf = (page) => (page.redactions?.length ? shownBars(page) && page.bars.list : page.redactions ?? []);
+
+// O texto à vista por cima das imagens, onde uma tarja cresceria, nas medidas dela.
+function textsOver(page, near, every) {
+  if (!near.length) return [];
+  const view = { page: visibleSize(page), make: newCanvas };
+  const content = { edits: page.edits ?? [], extras: every, rects: page.redactions };
+  if (!isPhoto(page)) return textOver(isDocument(page) ? { ...content, layout: page.layout, rotation: page.rotation } : content, near, view);
+  const sheet = photoSheet(drawnSize(page.width, page.height, page));
+  return textOver({ ...content, rects: sheetRects(page.redactions, sheet) }, sheetRects(near, sheet), { ...view, page: { width: sheet.width, height: sheet.height } })
+    .map((run) => ({ ...run, ...onPhoto(run, sheet) }));
+}
+
+// O texto que a pessoa escreveu por cima da tarja, em cor que se lê sobre ela: ela cresce por baixo dele.
+function legibleOn({ color = '#000000' }, rect) {
+  const [r, g, b] = [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16));
+  const light = 0.299 * r + 0.587 * g + 0.114 * b;
+  return rect.color === 'white' ? light < 128 : light > 128;
+}
+
+// As edições da página, com as imagens postas já sem o que está escondido nelas (updateClean).
+const isPosted = (page) => page.posted?.from === page.edits && page.posted.key === keyOfClean(page);
+const editsOf = (page) => (page.edits && isPosted(page) ? page.posted.edits : page.edits ?? []);
+
+// Fora do que a pessoa cobriu, a margem apagou algo escrito: o aviso vai na prévia e no resultado. seen: já foi olhado.
+function setRoom(page, found) {
+  const key = keyOfClean(page);
+  page.room = { ...(page.room?.key === key ? page.room : { key, written: false }), ...found };
+}
+const hasRoom = (page) => (!!page.room?.written && page.room.key === keyOfClean(page)) || barsOverInk(page);
+
+// O que a tarja cresceu passa por cima de algo de um desenho ou de uma imagem posta que está embaixo dela.
+function barsOverInk(page) {
+  const rects = page.redactions ?? [];
+  if (!rects.length) return false;
+  const shown = shownBars(page);
+  if (page.bars.over !== undefined) return page.bars.over;
+  const edits = [...page.edits ?? [], ...everyHiding(page)].filter(hides);
+  const sheet = isPhoto(page) ? photoSheet(drawnSize(page.width, page.height, page)) : null;
+  const onPage = (list) => (sheet ? sheetRects(list, sheet) : list);
+  const [own, view] = [onPage(rects), { page: sheet ? { width: sheet.width, height: sheet.height } : visibleSize(page), make: newCanvas }];
+  page.bars.over = edits.length > 0 && rects.some((rect, i) => {
+    const box = onPage(shown[i]);
+    // A imagem que a própria tarja pega já foi olhada ao ser limpa (cleanImages); a transparente, não.
+    const under = edits.filter((edit) => !isAbove(edit, rect) && !(edit.type === 'image' && meets(edit, own[i]) && !imageRecord(edit.image)?.mask));
+    return under.some((edit) => { // a tarja que está embaixo dele não conta como o que a pessoa cobriu
+      const more = subtract(box, own.filter((_, k) => !isAbove(edit, rects[k])));
+      return more.length > 0 && inkIn([edit], more, view);
+    });
+  });
+  return page.bars.over;
+}
+const roomNote = (page) => (hasRoom(page) ? ROOM_NOTE() : '');
+
+// As edições de uma lista da página, com as imagens postas já limpas. origins: de cada uma, a que veio na lista.
+const origins = new WeakMap();
+async function cleanPosted(page, list) {
+  const sheet = isPhoto(page) ? photoSheet(drawnSize(page.width, page.height, page)) : null;
+  const onPage = (rects) => (sheet ? sheetRects(rects, sheet) : rects);
+  const found = await cleanImages(list, { page: visibleSize(page), rects: onPage(page.redactions ?? []), shown: shownBars(page).map(onPage), make: newCanvas });
+  found.edits.forEach((edit, i) => { if (edit !== list[i]) origins.set(edit, list[i]); });
+  return found;
+}
+
+// Limpa as imagens postas. Sem conseguir, a prévia as mostra como vieram e, ao gerar (strict), o PDF não sai.
+async function updateClean(page, strict = false) {
+  if (!page.redactions?.length && !page.edits?.some(hides)) return;
+  if (page.kind === 'pdf' && page.redactions?.length) await findImages(page).catch((err) => console.error(err)); // ao gerar, tenta de novo
+  for (let turn = 0; turn < 3; turn++) {
+    if (page.posted && !page.posted.failed && isPosted(page)) return;
+    const [key, from] = [keyOfClean(page), page.edits];
+    let done;
+    try {
+      done = await cleanPosted(page, from ?? []);
+    } catch (err) {
+      if (strict) throw err;
+      console.error(err);
+      done = { edits: from ?? [], failed: true };
+    }
+    if (page.edits !== from) return;
+    if (keyOfClean(page) !== key) continue; // a margem é outra (again)
+    page.posted = { key, from, edits: done.edits, failed: !!done.failed };
+    if (done.written) setRoom(page, { written: true });
+    return;
+  }
+}
+
+// As edições da página com estas de "em todas as páginas", as imagens postas já sem o que todas elas escondem.
+async function editsWith(page, extra) {
+  const all = [...page.edits ?? [], ...extra];
+  for (let turn = 0; turn < 3; turn++) {
+    await updateClean(page, true);
+    if (!all.some((edit) => edit.type === 'image') || !(page.redactions?.length || extra.some(hides))) break;
+    const { edits, written, again } = await cleanPosted(page, all);
+    if (again) continue;
+    if (written) setRoom(page, { written: true });
+    return edits;
+  }
+  return [...editsOf(page), ...extra];
+}
+
+// A prévia já diz se a margem pegou algo escrito: na foto e na página de PDF, só a imagem inteira mostra.
+async function updateRoom(page) {
+  if (!(page.redactions?.length || page.edits?.some(hides)) || hasRoom(page) || (page.room?.seen && page.room.key === keyOfClean(page))) return;
+  try {
+    if (isPhoto(page)) (await openPhoto(page, { maxSide: VIEW_SIDE })).release();
+    else if (isDocument(page)) await cleanLayout(page);
+    else if (pdfAsImage(page)) {
+      const { canvas, written, clean } = await drawCleanPdf(page, measureSide(visibleSize(page)), page.edits);
+      canvas.width = canvas.height = 0;
+      if (written) setRoom(page, { written: true });
+      if (!clean) return;
+    }
+    setRoom(page, { seen: true });
+  } catch (err) {
+    console.error(err); // ao gerar, sem conseguir, o PDF não sai
+  }
+}
+
+// A foto sem o que está escondido, para renderPage. A que não esconde nada volta como veio.
+function cleanPhoto(page, image, { maxSide, edits = page.edits ?? [], extra = [] }) {
+  const hiding = [...edits, ...extra].filter(hides);
+  const rects = page.redactions ?? [];
+  const same = { ...image, release: () => {}, written: false };
+  if (!rects.length && !hiding.length) return same;
+  const out = drawnSize(image.width, image.height, { rotation: page.rotation, quad: page.quad, maxSide });
+  const sheet = photoSheet(out);
+  const { image: at, width, height } = sheet;
+  const toSource = sourceMap(image, page);
+  const parts = hiddenParts({ edits: hiding, rects: sheetRects(rects, sheet) }, {
+    page: { width, height }, area: onSheet(sheet), out, make: newCanvas,
+    map: ([u, v]) => toSource([(u * width - at.x) / at.w, (v * height - at.y) / at.h]),
+    bars: { rects, shown: shownBars(page), map: toSource },
+  });
+  if (!parts.length) return same;
+  const scale = image.width / page.width; // na miniatura, a margem na mesma proporção
+  const { canvas, written } = cleanPicture(image, parts, MARGIN * scale, newCanvas);
+  return { source: canvas, width: canvas.width, height: canvas.height, written, release: () => { canvas.width = canvas.height = 0; } };
+}
+
+// A foto aberta e já sem o que está escondido. A original sai da memória antes de reduzir. image: já aberta. Com a tela cheia
+// aberta, a que acabou de ser usada serve mais uma vez: aplicar e mostrar de novo é uma limpeza só.
+let held = null; // {key, clean}
+let viewing = false;
+function dropHeld() {
+  held?.clean.release();
+  held = null;
+}
+async function openPhoto(page, { image = null, ...options }) {
+  const { maxSide, edits = page.edits ?? [], extra = [] } = options;
+  if (!page.redactions?.length && ![...edits, ...extra].some(hides)) return image ?? decodeFile(page.file);
+  const key = JSON.stringify([keyOfClean(page, [...edits, ...extra]), maxSide]);
+  if (!image && held?.key === key) {
+    const { clean } = held;
+    held = null;
+    return clean;
+  }
+  dropHeld(); // a de antes da mudança não espera na memória
+  const original = image ?? await decodeFile(page.file);
+  let clean;
+  try {
+    clean = cleanPhoto(page, original, options);
+  } catch (err) {
+    original.release();
+    console.error(err);
+    throw redactionError(t('Não deu para apagar uma parte da foto da página {n}: o PDF não foi gerado. Use uma foto menor e tente de novo.', { n: state.pages.indexOf(page) + 1 }));
+  }
+  if (clean.written) setRoom(page, { written: true });
+  if (edits === (page.edits ?? edits)) setRoom(page, { seen: true });
+  if (clean.source === original.source) return original;
+  original.release();
+  if (image) return clean;
+  return { ...clean, release() {
+    if (!viewing) { clean.release(); return; }
+    dropHeld();
+    held = { key, clean };
+  } };
+}
+
+// As imagens do Word já limpas, menores, para a prévia e a medida: só as últimas, divididas entre as páginas que perdem o mesmo.
+const CLEANED_PIXELS = 12e6;
+const cleaned = []; // {jpeg, key, bitmap, written, atSize}, da mais nova à mais antiga
+function keepCleaned(entry) {
+  cleaned.unshift(entry);
+  let sum = 0;
+  const last = cleaned.findIndex(({ bitmap }, i) => { sum += bitmap.width * bitmap.height; return i > 0 && sum > CLEANED_PIXELS; });
+  if (last > 0) cleaned.length = last;
+}
+
+// A página do Word com as imagens sem o que está escondido: bitmap, para a prévia e a medida; clean, para refazer na original
+// (rewriteImage).
+async function cleanLayout(page, edits = page.edits) {
+  const hiding = (edits ?? []).filter(hides);
+  const rects = page.redactions ?? [];
+  if (!rects.length && !hiding.length) return page.layout;
+  const size = visibleSize(page);
+  const shown = shownBars(page);
+  const boxes = new Map(layoutImages(page).flatMap((group) => group.boxes.map((box) => [box.item, { box, group }])));
+  let changed = false;
+  let written = false;
+  const items = [];
+  for (const item of page.layout.items) {
+    if (item.type !== 'image' || !item.size) { items.push(item); continue; }
+    const own = readJpegInfo(item.jpeg);
+    const { box = null, group = null } = boxes.get(item) ?? {}; // sem grupo: pequena e sozinha, sem margem
+    const around = group?.boxes.length > 1; // o que foi escondido na vizinha alcança esta
+    const reach = around ? reachOf(page, group) : [0, 0];
+    const area = around ? { x0: box.x0 - reach[0], y0: box.y0 - reach[1], x1: box.x1 + reach[0], y1: box.y1 + reach[1] } : imageArea(page, item);
+    if (![...rects, ...hiding].some((each) => meets(each, area))) { items.push(item); continue; }
+    const margin = around ? Math.max((reach[0] * box.across) / (box.x1 - box.x0), (reach[1] * box.down) / (box.y1 - box.y0)) : group ? MARGIN : 0;
+    const partsAt = ({ width, height }) => hiddenParts({ edits: hiding, rects }, {
+      page: size, area, map: itemMap(page, item, { width, height }), step: [width / own.width / grow[0], height / own.height / grow[1]], bars: { rects, shown }, make: newCanvas,
+    });
+    // A de pixels maiores que um traço cresce antes, sem suavizar (hideSize): senão o traço levaria o pixel inteiro.
+    const more = hiding.length ? hideSize(item.size, item, { scale: 8 }) : item.size;
+    const grow = [more.width / item.size.width, more.height / item.size.height];
+    const parts = partsAt(more);
+    if (!parts.length) { items.push(item); continue; }
+    const from = (source) => {
+      const scale = Math.max(...grow) * (source.width / item.size.width);
+      const [width, height] = [source.width * grow[0], source.height * grow[1]];
+      return cleanPicture({ source, width, height }, partsAt({ width, height }), margin * scale, newCanvas, { around });
+    };
+    const key = JSON.stringify([parts, page.rotation, around ? margin : 0]);
+    let found = cleaned.find((each) => each.jpeg === item.jpeg && each.key === key);
+    if (!found) {
+      try {
+        found = { jpeg: item.jpeg, key, ...await cleanBitmap(item, from) };
+      } catch (err) {
+        console.error(err);
+        throw redactionError(t('Não deu para apagar uma parte de uma imagem da página {n}: o PDF não foi gerado. Diminua essa imagem no Word e tente de novo.', { n: state.pages.indexOf(page) + 1 }));
+      }
+      keepCleaned(found);
+    }
+    written ||= found.written;
+    items.push({ ...item, bitmap: found.bitmap, source: item.bitmap, clean: { from, grow, key, atSize: found.atSize } });
+    changed = true;
+  }
+  if (written) setRoom(page, { written: true });
+  return changed ? { ...page.layout, items } : page.layout;
+}
+
+// atSize: do tamanho em que foi limpa.
+async function cleanBitmap(item, from) {
+  const source = item.full ? await item.full() : item.bitmap;
+  let done;
+  try {
+    done = from(source);
+  } finally {
+    if (item.full) source.width = source.height = 0;
+  }
+  const { canvas, written } = done;
+  const scale = Math.min(1, VIEW_SIDE / Math.max(canvas.width, canvas.height));
+  if (scale === 1) return { bitmap: canvas, written, atSize: true };
+  const bitmap = newCanvas(Math.max(1, Math.round(canvas.width * scale)), Math.max(1, Math.round(canvas.height * scale)));
+  const ctx = bitmap.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(canvas, 0, 0, bitmap.width, bitmap.height);
+  canvas.width = canvas.height = 0;
+  return { bitmap, written, atSize: false };
+}
+
+// Onde estão as imagens de uma página de PDF (page.images), em grupos (joinImages). null: não deu para saber agora.
+const imagesKey = (page) => JSON.stringify([page.rotation, page.doc.form?.pageVersion(page.index) ?? 0]);
+async function findImages(page) {
+  const key = imagesKey(page);
+  if (page.images?.key === key) return page.images.list;
+  const tools = await loadPdfTools();
+  const { canvas, real, images } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, { maxSide: THUMB_SIDE, rotation: page.rotation, number: page.number, images: true });
+  canvas.width = canvas.height = 0;
+  if (!real || !images) return null;
+  page.images = { key, list: joinImages(images) };
+  return page.images.list;
+}
+
+const DRAW_PIXELS = 16e6; // o que o canvas do iPhone aguenta
+// Página de PDF que sai como imagem, sem o que está escondido: desenhada no tamanho da imagem de dentro e só então reduzida.
+// clean: saiu tudo. Sem conseguir, a prévia mostra a página como está e, com strict, dá erro.
+async function drawCleanPdf(page, maxSide, edits = [], { strict = false } = {}) {
+  const tools = await loadPdfTools();
+  const drawAt = (side) => tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, { maxSide: side, rotation: page.rotation, number: page.number });
+  const hiding = (edits ?? []).filter(hides);
+  const rects = page.redactions ?? [];
+  if (!rects.length && !hiding.length) return { ...await drawAt(maxSide), clean: true };
+  const fail = () => redactionError(t('Não deu para apagar uma parte da página {n}: o PDF não foi gerado. Tente de novo.', { n: state.pages.indexOf(page) + 1 }));
+  const images = await findImages(page);
+  if (!images) {
+    const drawn = await drawAt(maxSide);
+    if (!strict || !drawn.real) return { ...drawn, clean: false }; // sem o desenho, quem chama já diz (requireDrawn)
+    drawn.canvas.width = drawn.canvas.height = 0;
+    throw fail();
+  }
+  const shown = shownBars(page);
+  const size = visibleSize(page);
+  const touched = images.map((group) => ({ group, boxes: group.boxes.filter((box) => [...rects, ...hiding].some((each) => meets(each, box))) })).filter(({ boxes }) => boxes.length);
+  const finest = Math.max(0, ...touched.flatMap(({ boxes }) => boxes).map((box) => Math.max(box.across / ((box.x1 - box.x0) * size.width), box.down / ((box.y1 - box.y0) * size.height)))); // pixels por ponto
+  const long = Math.max(size.width, size.height);
+  const side = Math.max(maxSide, Math.min(Math.round(long * finest), Math.floor(long * Math.sqrt(DRAW_PIXELS / (size.width * size.height)))));
+  const drawn = await drawAt(side);
+  if (!drawn.real) return { ...drawn, clean: false };
+  const { canvas } = drawn;
+  const { width, height } = canvas;
+  const reduce = Math.min(1, maxSide / Math.max(width, height));
+  const out = { width: Math.max(1, Math.round(width * reduce)), height: Math.max(1, Math.round(height * reduce)) };
+  const partsIn = (area, map) => hiddenParts({ edits: hiding, rects }, { page: size, map, area, out, bars: { rects, shown }, make: newCanvas });
+  let small = canvas;
+  try {
+    const ctx = canvas.getContext('2d');
+    let written = false;
+    for (const { group, boxes } of touched) { // a margem de cada imagem, medida nela e sem sair dela
+      const [left, top] = [Math.max(0, Math.floor(group.x0 * width)), Math.max(0, Math.floor(group.y0 * height))];
+      const [wide, high] = [Math.min(width, Math.ceil(group.x1 * width)) - left, Math.min(height, Math.ceil(group.y1 * height)) - top];
+      if (wide <= 0 || high <= 0) continue;
+      const joined = group.boxes.length > 1;
+      const reach = joined && reachOf(page, group);
+      const margin = joined ? Math.max(reach[0] * width, reach[1] * height)
+        : MARGIN * Math.max(((boxes[0].x1 - boxes[0].x0) * width) / boxes[0].across, ((boxes[0].y1 - boxes[0].y0) * height) / boxes[0].down);
+      const within = joined ? group.boxes.map((box) => [Math.floor(box.x0 * width) - left, Math.floor(box.y0 * height) - top, Math.ceil(box.x1 * width) - left, Math.ceil(box.y1 * height) - top]) : null;
+      const inside = { canvas: { width: wide, height: high }, getImageData: (x, y, w, h) => ctx.getImageData(x + left, y + top, w, h), putImageData: (image, x, y) => ctx.putImageData(image, x + left, y + top) };
+      if (clearAreas(inside, partsIn(group, ([u, v]) => [u * width - left, v * height - top]), margin, within).written) written = true;
+    }
+    clearAreas(ctx, partsIn({ x0: 0, y0: 0, x1: 1, y1: 1 }, ([u, v]) => [u * width, v * height]), 0); // e o que elas escondem, em toda a página
+    if (reduce < 1) {
+      small = newCanvas(out.width, out.height);
+      const ctx = small.getContext('2d');
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(canvas, 0, 0, out.width, out.height);
+      canvas.width = canvas.height = 0;
+    }
+    return { ...drawn, canvas: small, written, clean: true };
+  } catch (err) {
+    canvas.width = canvas.height = small.width = small.height = 0;
+    console.error(err);
+    if (!strict) return { ...await drawAt(maxSide), clean: false };
+    throw fail();
+  }
 }
 
 // ---------- O que as edições taparam (#54) ----------
@@ -572,7 +1030,7 @@ const readCover = (page) => (hiddenOf(page)?.quiet && !hiddenOf(page).thick ? nu
 // A medida falhou: não se sabe se algo foi tapado, e isso nunca vale como "nada foi". O aviso e o resumo contam como
 // tapado; gerar e copiar medem de novo e, sem conseguir, param (coverError e, na cópia, copyCovers).
 const coverFailed = (page) => !!page.cover?.failed;
-const coverError = (page) => t('Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.', { n: state.pages.indexOf(page) + 1 });
+const coverError = (page) => page.cover?.reason || t('Não deu para conferir o que as edições taparam na página {n}: o PDF não foi gerado. Tente de novo.', { n: state.pages.indexOf(page) + 1 });
 
 // O que muda a página embaixo das edições.
 const coverBaseKey = (page) => JSON.stringify([page.id, page.rotation, page.redactions ?? [], isPhoto(page)
@@ -583,25 +1041,26 @@ let lastBase = null; // {key, base}: a página medida por último, para as mudan
 function photoBase(page, picture) {
   const sheet = photoSheet({ width: picture.width, height: picture.height });
   const canvas = photoOnSheet(picture, page, measureSide(sheet), { edits: false, redact: false });
-  return { canvas, page: { width: sheet.width, height: sheet.height }, redactions: sheetRects(page.redactions, sheet), smooth: true, always: [onSheet(sheet)], photo: true };
+  return { canvas, page: { width: sheet.width, height: sheet.height }, redactions: sheetRects(barsOf(page), sheet), smooth: true, always: [onSheet(sheet)], photo: true };
 }
 
 // Onde a foto fica na folha, e uma imagem do Word na página como aparece, de 0 a 1.
 const onSheet = ({ width, height, image }) => ({ x0: image.x / width, y0: image.y / height, x1: (image.x + image.w) / width, y1: (image.y + image.h) / height });
 const imageArea = ({ layout, rotation }, item) => toRotatedRects([{ x0: item.x / layout.width, y0: item.y / layout.height, x1: (item.x + item.w) / layout.width, y1: (item.y + item.h) / layout.height }], rotation)[0];
 
-// A página como aparece, sem as edições e com as tarjas, para medir. keep: guardada para as próximas mudanças.
-async function coverBase(page, keep = true) {
-  const key = coverBaseKey(page);
-  if (lastBase?.key === key) return lastBase.base;
+// A página como aparece, sem as edições e com as tarjas, para medir. keep: guardada para as próximas mudanças. original: com o
+// que as edições escondem nas imagens (seenIn). extra: as de "em todas as páginas", quando são medidas com as da página.
+async function coverBase(page, keep = true, original = false, extra = []) {
+  const key = baseKey(page, extra);
+  if (!original && lastBase?.key === key) return lastBase.base;
   let base;
   if (isPhoto(page)) {
-    const picture = await renderPhoto(page);
+    const picture = await renderPhoto(page, true, true, { original, extra });
     base = photoBase(page, picture);
     picture.width = picture.height = 0;
   } else {
     const size = visibleSize(page);
-    const redactions = page.redactions ?? [];
+    const redactions = barsOf(page);
     let canvas;
     let letters;
     let uncertain = false;
@@ -609,7 +1068,7 @@ async function coverBase(page, keep = true) {
     let always = null;
     if (isDocument(page)) {
       const { drawDocumentPage } = await loadDocuments();
-      canvas = drawDocumentPage(page.layout, { maxSide: measureSide(size), rotation: page.rotation });
+      canvas = drawDocumentPage(original ? page.layout : await cleanLayout(page, [...page.edits ?? [], ...extra]), { maxSide: measureSide(size), rotation: page.rotation });
       always = page.layout.items.filter((item) => item.type === 'image').map((item) => imageArea(page, item));
       letters = layoutLetters(page.layout, page.rotation, redactions);
       smooth = true;
@@ -632,13 +1091,29 @@ async function coverBase(page, keep = true) {
 // O que estas edições tapam na página, ou null.
 async function measureCover(page, edits, { keep = true, pause = nextFrame } = {}) {
   if (!canCover(edits)) return null;
-  const own = !keep && lastBase?.key !== coverBaseKey(page); // desenhada só para esta medida
-  const { canvas, ...base } = await coverBase(page, keep);
+  const extra = edits.filter((edit) => edit.everyPage && hides(edit));
+  const own = !keep && lastBase?.key !== baseKey(page, extra); // desenhada só para esta medida
+  const { canvas, ...base } = await coverBase(page, keep, false, extra);
   try {
     await ensurePageTextFonts(edits, base.redactions).catch(() => {});
-    return await findCovered({ ...base, base: canvas, edits, pause });
+    const cover = await findCovered({ ...base, base: canvas, edits, pause });
+    if (!cover || page.kind === 'pdf' || !edits.some(hides)) return cover;
+    const seen = await seenIn(page, edits, pause);
+    return Object.assign(cover, { noticed: cover.noticed || !!seen?.noticed, seen: seen && !seen.quiet ? seen : null });
   } finally {
     if (own) canvas.width = canvas.height = 0;
+  }
+}
+
+// O que as edições tapam em foto e Word, medido na página original, antes da limpeza. Só serve para o aviso e para a
+// conferência do arquivo pronto (checkRedactions): a imagem que sai não depende disto.
+async function seenIn(page, edits, pause) {
+  const { canvas, ...base } = await coverBase(page, false, true);
+  try {
+    const own = edits.map((edit) => origins.get(edit) ?? edit); // as imagens postas como vieram
+    return await findCovered({ ...base, base: canvas, edits: own, pause });
+  } finally {
+    canvas.width = canvas.height = 0;
   }
 }
 
@@ -649,15 +1124,15 @@ async function updateCover(page) {
     page.cover = null;
     return;
   }
-  const keyOf = () => coverBaseKey(page) + JSON.stringify(page.edits);
+  const keyOf = () => coverBaseKey(page) + JSON.stringify([page.edits, barsOf(page), storedOf(page)]);
   const key = keyOf();
   if (page.cover?.key === key && !page.cover.failed) return;
   try {
-    const value = await measureCover(page, page.edits);
+    const value = await measureCover(page, editsOf(page));
     if (keyOf() === key) page.cover = { key, value };
   } catch (err) {
     console.error(err);
-    if (keyOf() === key) page.cover = { key, value: null, failed: true }; // coverFailed
+    if (keyOf() === key) page.cover = { key, value: null, failed: true, reason: err?.name === 'RedactionError' ? err.message : '' }; // coverFailed
   }
 }
 
@@ -667,7 +1142,7 @@ function paintForOcr(canvas, page) {
   if (!cover) return;
   const ctx = canvas.getContext('2d');
   if (!isPhoto(page)) {
-    paintCovered(ctx, cover, { page: visibleSize(page), edits: page.edits, redactions: page.redactions, wipe: true });
+    paintCovered(ctx, cover, { page: visibleSize(page), edits: editsOf(page), redactions: barsOf(page), wipe: true });
     return;
   }
   const sheet = photoSheet({ width: canvas.width, height: canvas.height });
@@ -676,7 +1151,7 @@ function paintForOcr(canvas, page) {
     return;
   }
   const [width, , , height, x, y] = photoUnit(canvas, sheet);
-  paintCovered(ctx, cover, { page: sheet, edits: page.edits, redactions: sheetRects(page.redactions, sheet), wipe: true, area: { x, y, width, height } });
+  paintCovered(ctx, cover, { page: sheet, edits: editsOf(page), redactions: sheetRects(barsOf(page), sheet), wipe: true, area: { x, y, width, height } });
 }
 
 // A matriz que leva a folha, de 0 a 1, aos pixels da foto (o canvas inteiro).
@@ -689,24 +1164,24 @@ function photoUnit(canvas, sheet) {
 // tapado na leitura, quando o OCR não viu todas as edições (keepWords).
 function wordsLeft(page, words, shape, { cover = readCover(page), edits = page.edits, since } = {}) {
   if (!cover) return words;
-  if (!isPhoto(page)) return keepWords(words, cover, { edits, redactions: page.redactions, since });
-  return keepWords(words, cover, { edits, redactions: page.redactions, since, box: onSheet(photoSheet(shape)) });
+  if (!isPhoto(page)) return keepWords(words, cover, { edits, redactions: barsOf(page), since });
+  return keepWords(words, cover, { edits, redactions: barsOf(page), since, box: onSheet(photoSheet(shape)) });
 }
 
 // O layout do Word sem as letras sob as tarjas nem sob o que foi tapado, e as imagens a pintar.
-const shownLayout = (page, cover = coverOf(page)) => {
-  const rects = page.redactions?.length ? toUnrotated(page.redactions, page.rotation) : [];
-  return cover ? coveredLayout(page.layout, rects, page.rotation, cover) : redactLayout(page.layout, rects);
+const shownLayout = (page, cover = coverOf(page), layout = page.layout) => {
+  const rects = toUnrotated(barsOf(page), page.rotation);
+  return cover ? coveredLayout(layout, rects, page.rotation, cover) : redactLayout(layout, rects);
 };
 const shownText = (page, cover = coverOf(page)) => documentText(cover ? { ...page.layout, items: shownLayout(page, cover).items } : page.layout,
-  page.redactions?.length ? toUnrotated(page.redactions, page.rotation) : []);
+  toUnrotated(barsOf(page), page.rotation));
 
 // Alguma tarja da página tem texto escrito por cima (#24).
 const hasReplacement = (page) => !!page.redactions?.some((rect) => rect.text?.trim());
 
 // Foto sem edição na tela (só a imagem, já tarjada nos pixels): o texto das tarjas por cima.
 function writeOnPicture(picture, page) {
-  if (hasReplacement(page)) paintReplacements(picture.getContext('2d'), page.redactions, picture.width, picture.height);
+  if (hasReplacement(page)) paintReplacements(picture.getContext('2d'), barsOf(page), picture.width, picture.height);
 }
 
 // Pede a senha de um PDF protegido. Devolve a senha, ou null se a pessoa pular o arquivo. O campo é limpo na hora.
@@ -797,9 +1272,9 @@ async function saveFormValues(page, changes, { empty = [], invalid = [] } = {}) 
 // edições (false no modo Editar, que as desenha à parte).
 async function drawPdfPage(page, maxSide, { redact = true, edits = true } = {}) {
   const tools = await loadPdfTools();
-  const { canvas, real, missing } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
+  const { canvas, real, missing } = await (redact && pdfAsImage(page) ? drawCleanPdf(page, maxSide, edits ? page.edits : []) : tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
     maxSide, rotation: page.rotation, number: page.number,
-  });
+  }));
   page.drawn = real && !missing;
   try {
     paintOver(canvas, page, { redact, edits });
@@ -813,7 +1288,15 @@ async function drawPdfPage(page, maxSide, { redact = true, edits = true } = {}) 
 async function drawDocument(page, maxSide, { redact = true, edits = true } = {}) {
   const { drawDocumentPage } = await loadDocuments();
   // Com algo tapado, as letras embaixo saem como no PDF; as tarjas entram com as edições (paintOver).
-  const layout = redact && edits && coverOf(page) ? { ...page.layout, items: shownLayout(page).items.filter((item) => item.type !== 'redaction') } : page.layout;
+  let clean = page.layout;
+  if (redact) {
+    try {
+      clean = await cleanLayout(page, edits ? page.edits : []);
+    } catch (err) {
+      if (err?.name !== 'RedactionError') throw err; // a tela mostra a imagem como veio; ao gerar, o PDF não sai
+    }
+  }
+  const layout = redact && edits && coverOf(page) ? { ...clean, items: shownLayout(page, coverOf(page), clean).items.filter((item) => item.type !== 'redaction') } : clean;
   const canvas = drawDocumentPage(layout, { maxSide, rotation: page.rotation });
   paintOver(canvas, page, { redact, edits });
   try {
@@ -1013,12 +1496,12 @@ els.pages.addEventListener('click', async (event) => {
   const page = state.pages[index];
   if (button.dataset.action === 'view' || button.dataset.action === 'crop') {
     toggleMenu(button.closest('.page-card'), false);
-    viewer.open(page, t('Página {n} de {total}', { n: index + 1, total: state.pages.length }), button.dataset.action === 'crop');
+    openViewer(page, t('Página {n} de {total}', { n: index + 1, total: state.pages.length }), button.dataset.action === 'crop');
     return;
   }
   // Tarjar e Editar: a tela cheia abre e entra no modo pelo próprio botão dela (o mesmo caminho do toque lá dentro).
   if (button.dataset.action === 'redact' || button.dataset.action === 'edit') {
-    viewer.open(page, t('Página {n} de {total}', { n: index + 1, total: state.pages.length }));
+    openViewer(page, t('Página {n} de {total}', { n: index + 1, total: state.pages.length }));
     document.getElementById(`viewer-${button.dataset.action}`).click();
     return;
   }
@@ -1123,9 +1606,10 @@ setupReorder(els.pages, {
 
 // Página em tela cheia, como vai sair no PDF. redact e edits: com as tarjas e com as edições.
 async function renderProcessed(page, { redact = true, edits = true } = {}) {
+  if (redact) await updateClean(page);
   if (page.kind === 'pdf') return drawPdfPage(page, VIEW_SIDE, { redact, edits });
   if (isDocument(page)) return drawDocument(page, VIEW_SIDE, { redact, edits });
-  const picture = await renderPhoto(page, redact);
+  const picture = await renderPhoto(page, redact, edits);
   const onSheet = edits && page.edits?.length;
   if (redact && !onSheet) writeOnPicture(picture, page);
   const canvas = onSheet ? photoOnSheet(picture, page, VIEW_SIDE, { redact }) : picture;
@@ -1137,13 +1621,14 @@ async function renderProcessed(page, { redact = true, edits = true } = {}) {
   }
 }
 
-// A foto em tela cheia: recortada, filtrada, girada e, com redact, tarjada.
-async function renderPhoto(page, redact = true) {
-  const image = await decodeFile(page.file);
+// A foto em tela cheia: recortada, filtrada, girada e, com redact, tarjada e sem o que as tarjas e, com edits, as edições escondem.
+// original: com as tarjas, mas sem a limpeza (seenIn); extra: as edições de "em todas as páginas" que também contam.
+async function renderPhoto(page, redact = true, edits = true, { original = false, extra = [] } = {}) {
+  const image = redact && !original ? await openPhoto(page, { maxSide: VIEW_SIDE, edits: edits ? page.edits : [], extra }) : await decodeFile(page.file);
   try {
     return await renderPageAsync(image.source, image.width, image.height, {
       rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: VIEW_SIDE,
-      redactions: redact ? page.redactions : null,
+      redactions: redact ? barsOf(page) : null,
     });
   } finally {
     image.release();
@@ -1171,15 +1656,16 @@ async function photoForRedaction(page) {
 // Página para o modo Editar: como vai sair no PDF, mas sem as edições (o editor as desenha por cima), com o tamanho em
 // pontos e as tarjas na página como aparece (o editor as pinta com as edições, na ordem de criação). Foto: a folha inteira.
 async function editBase(page) {
-  if (!isPhoto(page)) return { blob: await renderProcessed(page, { edits: false }), ...visibleSize(page), redactions: page.redactions ?? [] };
-  const key = coverBaseKey(page);
-  const picture = await renderPhoto(page);
+  if (!isPhoto(page)) return { blob: await renderProcessed(page, { edits: false }), ...visibleSize(page), redactions: barsOf(page) };
+  await updateClean(page);
+  const key = baseKey(page);
+  const picture = await renderPhoto(page, true, false);
   const sheet = photoSheet({ width: picture.width, height: picture.height });
   const canvas = photoOnSheet(picture, page, VIEW_SIDE, { edits: false });
-  if (key === coverBaseKey(page)) lastBase = { key, base: photoBase(page, picture) }; // a medida das edições não desenha a foto de novo
+  if (key === baseKey(page) && !page.edits?.some(hides)) lastBase = { key, base: photoBase(page, picture) }; // a medida das edições não desenha a foto de novo
   try {
     const blob = await canvasToBlob(canvas, 'image/jpeg', 0.9);
-    return { blob, width: sheet.width, height: sheet.height, redactions: sheetRects(page.redactions, sheet) };
+    return { blob, width: sheet.width, height: sheet.height, redactions: sheetRects(barsOf(page), sheet) };
   } finally {
     canvas.width = canvas.height = 0;
     picture.width = picture.height = 0;
@@ -1187,10 +1673,14 @@ async function editBase(page) {
 }
 
 // Imagem que nenhuma página usa mais (removida, escolhida e cancelada, ou feita só para um PDF) sai da memória.
-const dropImages = () => keepImages([...state.pages, removed?.page].flatMap((each) => each?.edits ?? []));
+const dropImages = () => keepImages([...state.pages, removed?.page].flatMap((each) => [...each?.edits ?? [], ...each?.posted?.edits ?? []]));
 
 const noTextNote = () => t('Esta página vai sair como imagem, sem texto. Para o texto continuar pesquisável, ligue o OCR nos ajustes.');
 
+function openViewer(...args) {
+  viewing = true;
+  viewer.open(...args);
+}
 const viewer = setupViewer({
   renderProcessed,
   step(page, delta) {
@@ -1211,7 +1701,7 @@ const viewer = setupViewer({
   },
   viewHint: (page) => (page.kind === 'pdf' && !page.drawn && !pdfAsImage(page)
     ? t('Não deu para desenhar esta página aqui, mas no PDF novo ela sai igualzinha ao original.')
-    : null),
+    : roomNote(page) || null),
   renderOriginal: (page) => canvasToBlob(
     renderPage(page.preview, page.preview.width, page.preview.height, { rotation: page.rotation }), 'image/jpeg', 0.9),
   detect: (page) => detectQuad(page.preview, page.preview.width, page.preview.height),
@@ -1269,8 +1759,8 @@ const viewer = setupViewer({
     announce(`${list.length
       ? redactNote(page) ? plural(list.length, 'Página {page}: {n} tarja.', 'Página {page}: {n} tarjas.', { page: index })
         : plural(list.length, 'Página {page}: {n} tarja. O que está embaixo vai ser apagado do PDF.', 'Página {page}: {n} tarjas. O que está embaixo vai ser apagado do PDF.', { page: index })
-      : t('Página {page}: sem tarjas.', { page: index })}${also}${noText ? ` ${noText}` : ''}`);
-    return noText;
+      : t('Página {page}: sem tarjas.', { page: index })}${also}${noText ? ` ${noText}` : ''}${roomNote(page) ? ` ${roomNote(page)}` : ''}`);
+    return [noText, roomNote(page)].filter(Boolean).join(' ');
   },
   copyText: pageText,
   textTargets: pageTextTargets,
@@ -1285,10 +1775,11 @@ const viewer = setupViewer({
     const index = state.pages.indexOf(page) + 1;
     // Algo ficou tapado: o aviso vai na lista e na tela cheia. Página de PDF sem o OCR: o mesmo aviso da tarja.
     const covered = !hiddenOf(page)?.noticed && !coverFailed(page) ? '' : pdfAsImage(page) && !els.ocr.checked ? noTextNote() : coverNote(page);
+    const notes = [covered, roomNote(page)].filter(Boolean).join(' ');
     announce(`${list.length
       ? plural(list.length, 'Página {page}: {n} edição, fixa na página do PDF.', 'Página {page}: {n} edições, fixas na página do PDF.', { page: index })
-      : t('Página {page}: sem edições.', { page: index })}${covered ? ` ${covered}` : ''}`);
-    return covered;
+      : t('Página {page}: sem edições.', { page: index })}${notes ? ` ${notes}` : ''}`);
+    return notes;
   },
   // Durante a edição, antes de aplicar: o aviso, se estas edições tapam conteúdo ou se não deu para medir.
   coverNote: async (page, list) => ((await measureCover(page, list).catch((err) => { console.error(err); return { noticed: true }; }))?.noticed ? coverNote(page) : ''),
@@ -1309,6 +1800,8 @@ const viewer = setupViewer({
   // A lista pode ter sido recriada enquanto a tela cheia estava aberta: devolve o foco ao cartão da página.
   onClose(page) {
     lastBase = null; // a página medida sai da memória
+    viewing = false;
+    dropHeld();
     const index = state.pages.indexOf(page);
     // Tarjada lá dentro: o carimbo "Tarjado" é batido agora, à vista.
     for (const each of state.pages) {
@@ -1682,10 +2175,12 @@ const nextFrame = () => new Promise((resolve) => setTimeout(resolve, 0));
 // O que muda o resultado do OCR: recorte, filtro, rotação e tarjas (a qualidade não: as posições do texto são
 // guardadas relativas à imagem). O OCR lê a página como ela aparece no app, com o giro escolhido: é assim que a
 // pessoa deixa o texto de pé, também numa página de PDF que o scanner gravou deitada.
-// Com algo tapado pelas edições, elas entram também: a leitura de antes não vale, e a de agora não vale sem elas.
+// Com algo tapado pelas edições, elas entram também: a leitura de antes não vale, e a de agora não vale sem elas. As que podem
+// esconder, inclusive as de "em todas as páginas", contam mesmo sem nada reconhecido embaixo.
+const hidingKey = (edits) => { const hiding = edits.filter(hides); return hiding.length ? JSON.stringify(hiding) : ''; };
 const ocrKey = (page) => (page.kind === 'pdf'
   ? JSON.stringify(['pdf', page.rotation, page.redactions ?? [], page.doc.form?.pageVersion(page.index) ?? 0])
-  : JSON.stringify([page.quad, page.filter, page.rotation, page.redactions ?? []])) + (readCover(page) ? page.cover.key : '');
+  : JSON.stringify([page.quad, page.filter, page.rotation, page.redactions ?? []])) + (readCover(page) ? page.cover.key : '') + hidingKey([...page.edits ?? [], ...everyHiding(page)]);
 
 class Cancelled extends Error {}
 
@@ -1715,6 +2210,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   }
   const pdfa = els.pdfa.checked && !pdfaUnavailable();
   setBusy(true);
+  dropHeld();
   discardPdf();
   const quality = QUALITY[els.quality.value];
   const margin = MARGINS[els.margin.value];
@@ -1730,17 +2226,31 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   let drawnIn;
   const swapped = new Map(); // o que foi tapado (Cover) → as edições, com as imagens que outra esconde já sem essa parte
   const copied = new Map(); // `${g} ${p}` → as edições de uma página de PDF que só perde pontos das imagens do Editar
-  const editsIn = (g, p) => copied.get(`${g} ${p}`) ?? swapped.get(covers?.[g][p]) ?? [...(list[groups[g][p]].edits ?? []), ...extras[g][p]];
+  const posted = new Map(); // `${g} ${p}` → as da página e as de "em todas as páginas", as imagens postas já limpas (editsWith)
+  const editsIn = (g, p) => copied.get(`${g} ${p}`) ?? swapped.get(covers?.[g][p]) ?? posted.get(`${g} ${p}`);
   try {
     if (!append) {
       await cleanPdfImages(list);
-      for (const page of list) await updateCover(page);
+      for (const page of list) {
+        await updateClean(page, true);
+        await updateCover(page);
+      }
     }
     extras = allPagesEdits(groups, list);
+    const same = new Map(); // com as mesmas repetidas, a página é limpa uma vez
+    for (const [g, group] of groups.entries()) {
+      for (const [p, i] of group.entries()) {
+        const key = `${i} ${JSON.stringify(extras[g][p])}`;
+        if (!same.has(key)) same.set(key, append ? [...editsOf(list[i]), ...extras[g][p]] : await editsWith(list[i], extras[g][p]));
+        posted.set(`${g} ${p}`, same.get(key));
+      }
+    }
     covers = append ? groups.map((group) => group.map(() => null)) : await coversIn(groups, list, extras, editsIn);
     for (const [g, p] of covers.flatMap((each, i) => each.map((_, k) => [i, k]))) {
       const cover = covers[g][p];
-      if (cover?.under.size && !swapped.has(cover)) swapped.set(cover, await hideImages(editsIn(g, p), cover.under, newCanvas));
+      const wiped = !append && editsIn(g, p).some((edit) => edit.type === 'image' && imageRecord(edit.image)?.clean);
+      if (wiped && !cover) copied.set(`${g} ${p}`, await hideImages(editsIn(g, p), null, newCanvas));
+      else if (cover && (cover.under.size || wiped) && !swapped.has(cover)) swapped.set(cover, await hideImages(editsIn(g, p), cover.under, newCanvas));
       // A página de PDF embaixo não muda: ela é copiada como as outras, com as edições já trocadas.
       if (cover?.quiet && list[groups[g][p]].kind === 'pdf') {
         copied.set(`${g} ${p}`, editsIn(g, p));
@@ -1759,10 +2269,22 @@ async function generate({ signer, stamp = null, append = null } = {}) {
   } finally {
     lastBase = null;
   }
-  // As versões de cada página com algo tapado: uma por conjunto de edições. E se algum arquivo leva a página sem isso.
-  const versions = list.map((_, i) => new Map(groups.flatMap((group, g) => group.flatMap((each, p) => (each === i && covers[g][p] ? [[covers[g][p], editsIn(g, p)]] : [])))));
-  const plain = list.map((_, i) => groups.some((group, g) => group.some((each, p) => each === i && !covers[g][p])));
-  const alsoDrawn = new Set([...drawnIn.flatMap((each) => [...each]), ...versions.flatMap((each, i) => (each.size ? [i] : []))]
+  // As versões de cada página: uma por conjunto do que as edições de "em todas as páginas" escondem nela. Em cada uma, a página sem
+  // nada tapado (plain) e as com algo tapado, uma por medida.
+  const hidingIn = (g, p) => hidingKey(extras[g][p]);
+  const versions = list.map((_, i) => {
+    const sets = new Map();
+    groups.forEach((group, g) => group.forEach((each, p) => {
+      if (each !== i) return;
+      const key = hidingIn(g, p);
+      if (!sets.has(key)) sets.set(key, { extra: extras[g][p].filter(hides), plain: false, covered: new Map() });
+      if (covers[g][p]) sets.get(key).covered.set(covers[g][p], editsIn(g, p));
+      else sets.get(key).plain = true;
+    }));
+    return sets;
+  });
+  const coveredIn = (i) => [...versions[i].values()].flatMap(({ covered }) => [...covered]);
+  const alsoDrawn = new Set([...drawnIn.flatMap((each) => [...each]), ...list.flatMap((_, i) => (coveredIn(i).length ? [i] : []))]
     .map((i) => list[i]).filter((page) => page.kind === 'pdf' && !pdfAsImage(page)));
   // OCR: nas fotos e nas páginas de PDF (as que já têm texto são puladas), e só nas que ainda não foram lidas com o
   // recorte, o filtro, a rotação e as tarjas de agora (ocrKey).
@@ -1856,7 +2378,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     }
 
     // Fotos e documentos são processados uma vez só, mesmo que a página entre em mais de um arquivo.
-    const pages = [];
+    const pages = list.map(() => new Map()); // de cada página, o conjunto (versions) → ela montada
     const fused = new Map(); // o que foi tapado (Cover) → a página montada sem isso
     const rewritten = new Map(); // imagem do Word → as versões regravadas dela: a mesma serve para as páginas que perdem o mesmo
     if (toRead.some(isPhoto)) engine();
@@ -1877,76 +2399,90 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         // Com tarja, a página vira imagem (com os pixels sob a tarja pintados); sem, é copiada mais abaixo, junto
         // com as outras páginas do mesmo PDF (com a camada do OCR, se ela foi lida). A que não dá para saber o que usa
         // também vira imagem (pdf-usage.js).
-        if (single && (pdfAsImage(page) || versions[i].size)) await free();
-        pages.push(plain[i] && pdfAsImage(page) ? await rasterizePdfPage(page, quality) : null);
-        for (const [cover, edits] of versions[i]) fused.set(cover, await rasterizePdfPage(page, quality, { cover, edits }));
+        if (single && (pdfAsImage(page) || coveredIn(i).length)) await free();
+        for (const [key, { extra, plain, covered }] of versions[i]) {
+          if (plain && pdfAsImage(page)) pages[i].set(key, await rasterizePdfPage(page, quality, { edits: [...page.edits ?? [], ...extra] }));
+          for (const [cover, edits] of covered) fused.set(cover, await rasterizePdfPage(page, quality, { cover, edits }));
+        }
         continue;
       }
       if (isDocument(page)) {
         // Texto: o PDF desenha direto, sem imagem. Com tarja, o texto embaixo sai da página (redact.js).
-        pages.push(page.redactions?.length ? await redactDocumentPage(page) : { ...page.layout, rotation: page.rotation });
-        for (const [cover, edits] of versions[i]) fused.set(cover, await redactDocumentPage(page, { cover, edits, rewritten }));
+        for (const [key, { extra, plain, covered }] of versions[i]) {
+          if (plain) pages[i].set(key, await redactDocumentPage(page, { edits: [...page.edits ?? [], ...extra], rewritten }));
+          for (const [cover, edits] of covered) fused.set(cover, await redactDocumentPage(page, { cover, edits, rewritten }));
+        }
         continue;
       }
       // Com um worker só, a foto é decodificada enquanto ele ainda lê a anterior (que já saiu da memória), mas o
       // recorte e o filtro esperam a leitura terminar.
-      const image = await decodeFile(page.file);
-      let canvas;
-      let source = null; // imagem para o OCR
-      try {
-        if (single) await free();
-        // O filtro roda num Web Worker: a página continua respondendo durante a geração.
-        canvas = await renderPageAsync(image.source, image.width, image.height, {
-          rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: quality.maxSide, redactions: page.redactions,
-        });
-        if (toRead.includes(page)) source = await ocrImage(image, canvas, page);
-      } finally {
-        image.release(); // a foto original não espera a vez do OCR na memória
-      }
-      const layout = layoutPage(canvas.width, canvas.height, size, margin);
-      if (source) {
+      let read = toRead.includes(page);
+      // Com mais de um conjunto, a leitura é da foto sem o que todos eles escondem.
+      const sets = [...read && versions[i].size !== 1 ? [['', { extra: everyHiding(page), plain: false, covered: new Map() }]] : [], ...versions[i]];
+      for (const [key, { extra, plain, covered }] of sets) {
+        let image = await decodeFile(page.file);
+        let canvas;
+        let source = null; // imagem para o OCR
         try {
-          const reader = await turn(page);
-          const key = ocrKey(page);
-          const { width, height } = canvas;
-          // O OCR lê a foto já tarjada; o que ele achar sobre uma tarja (a borda da caixa, ruído) também sai.
-          // Resolução da imagem na página do PDF, em pontos por polegada: ajuda o Tesseract a medir as letras.
-          track(reader.recognize(source, { dpi: source.width / (layout.box.w / 72) }), (words) => {
-            page.ocr = { key, words: wordsLeft(page, filterWords(words, page.redactions), { width, height }), size: { width, height } };
+          if (single) await free();
+          image = await openPhoto(page, { image, maxSide: quality.maxSide, extra });
+          // O filtro roda num Web Worker: a página continua respondendo durante a geração.
+          canvas = await renderPageAsync(image.source, image.width, image.height, {
+            rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: quality.maxSide, redactions: barsOf(page),
           });
+          if (read) source = await ocrImage(image, canvas, page);
         } finally {
-          if (source !== canvas) source.width = source.height = 0; // os pixels já foram copiados
+          image.release(); // a foto original não espera a vez do OCR na memória
         }
+        const layout = layoutPage(canvas.width, canvas.height, size, margin);
+        if (source) {
+          read = false;
+          try {
+            const reader = await turn(page);
+            const key = ocrKey(page);
+            const { width, height } = canvas;
+            // O OCR lê a foto já tarjada; o que ele achar sobre uma tarja (a borda da caixa, ruído) também sai.
+            // Resolução da imagem na página do PDF, em pontos por polegada: ajuda o Tesseract a medir as letras.
+            track(reader.recognize(source, { dpi: source.width / (layout.box.w / 72) }), (words) => {
+              page.ocr = { key, words: wordsLeft(page, filterWords(words, barsOf(page)), { width, height }), size: { width, height } };
+            });
+          } finally {
+            if (source !== canvas) source.width = source.height = 0; // os pixels já foram copiados
+          }
+        }
+        stopIfCancelled();
+        // O JPEG sai enquanto o worker lê a página: o recognize já copiou os pixels.
+        for (const [cover, edits] of covered) fused.set(cover, cover.quiet ? { ...await hidePhoto(canvas, page, cover, quality), ...layout } : await fusePhoto(canvas, page, quality, { cover, edits }));
+        if (plain) pages[i].set(key, { jpeg: new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer()), ...layout });
+        canvas.width = canvas.height = 0; // devolve a memória do canvas na hora
       }
-      stopIfCancelled();
-      // O JPEG sai enquanto o worker lê a página: o recognize já copiou os pixels.
-      for (const [cover, edits] of versions[i]) fused.set(cover, cover.quiet ? { ...await hidePhoto(canvas, page, cover, quality), ...layout } : await fusePhoto(canvas, page, quality, { cover, edits }));
-      const blob = plain[i] ? await canvasToBlob(canvas, 'image/jpeg', quality.jpeg) : null;
-      pages.push(blob && { jpeg: new Uint8Array(await blob.arrayBuffer()), ...layout });
-      canvas.width = canvas.height = 0; // devolve a memória do canvas na hora
     }
     // As que viram imagem só em algum dos arquivos: a mesma imagem serve para todos eles.
-    const drawn = new Map(); // posição na lista → página montada
-    for (const i of new Set(drawnIn.flatMap((each) => [...each]))) {
+    for (const [g, p, i] of groups.flatMap((group, g) => group.flatMap((i, p) => (drawnIn[g].has(i) && !covers[g][p] ? [[g, p, i]] : [])))) {
+      const key = hidingIn(g, p);
+      if (pages[i].has(key)) continue;
       stopIfCancelled();
       if (single) await free();
-      drawn.set(i, await rasterizePdfPage(list[i], quality));
+      pages[i].set(key, await rasterizePdfPage(list[i], quality, { edits: [...list[i].edits ?? [], ...versions[i].get(key).extra] }));
     }
     // As últimas leituras; depois, as palavras entram nas páginas que viraram imagem (fotos e páginas de PDF tarjadas).
     await Promise.all(reading);
     if (useOcr) {
       list.forEach((page, i) => {
-        const built = pages[i] ?? drawn.get(i);
-        if (built?.jpeg && page.ocr?.words.length) built.ocr = page.ocr.words;
+        for (const built of pages[i].values()) if (built.jpeg && page.ocr?.words.length) built.ocr = page.ocr.words;
         // A leitura já é sem o que as edições da página taparam; o que as de "em todas as páginas" tapam sai aqui.
-        for (const [cover, edits] of page.ocr?.words.length ? versions[i] : []) {
+        for (const [cover, edits] of page.ocr?.words.length ? coveredIn(i) : []) {
           const target = fused.get(cover);
           if (target.jpeg) target.ocr = cover === hiddenOf(page) ? page.ocr.words : wordsLeft(page, page.ocr.words, page.ocr.size, { cover, edits, since: readCover(page) });
         }
       });
     }
     // A página já montada que vai num lugar do arquivo, ou null quando ela é copiada do PDF de origem.
-    const builtAt = (g, p) => (covers[g][p] ? fused.get(covers[g][p]) : pages[groups[g][p]] ?? (drawnIn[g].has(groups[g][p]) ? drawn.get(groups[g][p]) : null));
+    const builtAt = (g, p) => {
+      const i = groups[g][p];
+      if (covers[g][p]) return fused.get(covers[g][p]);
+      return list[i].kind !== 'pdf' || pdfAsImage(list[i]) || drawnIn[g].has(i) ? pages[i].get(hidingIn(g, p)) : null;
+    };
     // O motor do OCR ocupa centenas de MB: sai da memória assim que as páginas terminam.
     ocr?.terminate();
     ocr = null;
@@ -1961,7 +2497,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
     // escrito numa tarja (vai por cima dela, em pdf.js).
     const withEdits = (built, page, edits) => {
       if (built.covered) return built;
-      const covers = built.jpeg && (edits.length || hasReplacement(page)) ? { redactions: page.redactions } : null;
+      const covers = built.jpeg && (edits.length || hasReplacement(page)) ? { redactions: barsOf(page) } : null;
       return !edits.length && !covers ? built : { ...built, ...(edits.length ? { edits } : {}), ...covers };
     };
 
@@ -2089,7 +2625,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
         }
       }
       // Tarjas: o PDF.js relê o PDF montado, e nenhum texto pode estar sob uma tarja. Se estiver, nada sai.
-      await checkRedactions(bytes, group.map((i, p) => ({ page: list[i], cover: covers[g][p]?.quiet ? null : covers[g][p], edits: covers[g][p] && editsIn(g, p) })), chosen, g + 1, groups.length);
+      await checkRedactions(bytes, group.map((i, p) => ({ page: list[i], cover: covers[g][p]?.quiet ? covers[g][p].seen : covers[g][p], edits: covers[g][p] && editsIn(g, p) })), chosen, g + 1, groups.length);
       // Assinar é sempre o último passo: qualquer mudança depois invalidaria a assinatura. Com senha, o PDF é
       // cifrado antes de ser assinado (a assinatura cobre o arquivo cifrado).
       if (signer) {
@@ -2152,7 +2688,7 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       && !drawnIn[g].has(i) && list[i].doc.clean?.hiddenText.has(list[i].index)));
     const hiddenText = unseen ? t('Este PDF tem texto que não aparece na tela, comum em documento escaneado com OCR. Ele continua no arquivo novo.') : '';
     // O que o app ainda não garante (#54): a nota, e os carimbos que ficam de fora.
-    const pending = pendingNotes(list, groups, covers.some((each) => each.some((cover) => cover?.noticed)), extras);
+    const pending = pendingNotes(list, groups, covers.some((each) => each.some((cover) => cover?.noticed)), extras, groups.flat().some((i) => hasRoom(list[i])));
     const signedOver = !covers.some((each, g) => each.some((cover, p) => [...cover?.rough ?? []].some((place) => { const edit = editsIn(g, p)[place]; return edit.type !== 'image' || imageRecord(edit.image)?.kind === 'flate'; }))) ? '' // imagem, só com transparência
       : t('O texto embaixo da assinatura ou do desenho pode ficar com falhas. Confira o PDF antes de enviar ou ponha a assinatura ou o desenho numa parte livre.');
     const wroteOver = covers.some((each) => each.some((cover) => cover?.written)) ? t('Um texto posto sobre a imagem cobriu algo que estava escrito nela. O que estava ao lado pode ter saído junto, inteiro ou em parte, e um valor pode ter ficado diferente. Confira os números do PDF antes de enviar.') : '';
@@ -2168,8 +2704,8 @@ async function generate({ signer, stamp = null, append = null } = {}) {
       pdfa && 'PDF/A-2b',
       useOcr && scanned.some((page) => page.ocr?.words.length) && t('Texto pesquisável'),
     ].filter(Boolean);
-    showResult(groups, signer, { checks, notes: [pending.hidden, pending.tight, signedOver, wroteOver, hiddenText, asImage, kept, read, unsure, hadText] });
-    announce([ready, pending.hidden, pending.tight, locked, pending.spoken, signedOver, wroteOver, hiddenText, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
+    showResult(groups, signer, { checks, notes: [pending.hidden, pending.room, signedOver, wroteOver, hiddenText, asImage, kept, read, unsure, hadText] });
+    announce([ready, pending.hidden, pending.room, locked, pending.spoken, signedOver, wroteOver, hiddenText, asImage, kept, read, unsure, hadText].filter(Boolean).join(' '), 'success');
     ok = true;
   } catch (err) {
     if (cancelled || err instanceof Cancelled) {
@@ -2201,7 +2737,7 @@ async function ocrImage(image, canvas, page) {
   const long = Math.max(canvas.width, canvas.height);
   if (long < OCR_MIN_SIDE && Math.max(image.width, image.height) > long) {
     const larger = await renderPageAsync(image.source, image.width, image.height, {
-      rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: OCR_SIDE, redactions: page.redactions,
+      rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: OCR_SIDE, redactions: barsOf(page),
     });
     paintForOcr(larger, page);
     return larger;
@@ -2255,18 +2791,19 @@ async function readPdfPage(engine, page, always = false) {
     hasText = items.length > 0;
     if (hasText && !always) return { hasText };
   }
-  const { canvas, real, missing } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
-    maxSide: OCR_SIDE, rotation: page.rotation, number: page.number,
-  });
+  // A que sai como imagem é lida já sem o que está escondido nela.
+  const { canvas, real, missing } = pdfAsImage(page) || always
+    ? await drawCleanPdf(page, OCR_SIDE, [...page.edits ?? [], ...everyHiding(page)], { strict: true }).catch((err) => { throw err?.name === 'RedactionError' ? drawError(page) : err; })
+    : await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, { maxSide: OCR_SIDE, rotation: page.rotation, number: page.number });
   try {
     if (!real) throw drawError(page);
-    paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height);
+    paintRedactions(canvas.getContext('2d'), barsOf(page), canvas.width, canvas.height);
     paintForOcr(canvas, page);
     // Resolução do desenho, em pontos por polegada: a largura da página como aparece, em pontos.
     const width = page.rotation % 180 !== 0 ? page.size.height : page.size.width;
     const reader = await engine(page);
     const words = reader.recognize(canvas, { dpi: canvas.width / (width / 72) })
-      .then((list) => wordsLeft(page, filterWords(list, page.redactions)));
+      .then((list) => wordsLeft(page, filterWords(list, barsOf(page))));
     words.catch(() => {}); // a falha aparece para quem espera a leitura
     return { hasText, words, missing };
   } finally {
@@ -2284,17 +2821,17 @@ function scannedWords(list, doc) {
 // Página de PDF que sai como imagem (pdfAsImage): desenhada pelo PDF.js na qualidade escolhida, com os pixels sob as tarjas pintados,
 // e entra no PDF como foto. Sem o desenho de verdade (só o cartão), não dá para tarjar: nada sai. Com cover (o que as
 // edições taparam), elas entram na imagem, e o que ficou embaixo sai dos pixels.
-async function rasterizePdfPage(page, quality, { cover = null, edits = [] } = {}) {
-  const tools = await loadPdfTools();
-  const { canvas, real, missing } = await tools.drawPdfPage(page.doc, { index: page.index, ...page.size }, {
-    maxSide: quality.maxSide, rotation: page.rotation, number: page.number,
-  });
+async function rasterizePdfPage(page, quality, { cover = null, edits = null } = {}) {
+  const { canvas, real, missing, written } = await drawCleanPdf(page, quality.maxSide, edits ?? page.edits, { strict: true });
+  if (written) setRoom(page, { written: true });
   try {
     const where = { n: state.pages.indexOf(page) + 1, name: page.name };
     requireDrawn({ real, missing }, where, !!page.redactions?.length || !!cover);
     const ctx = canvas.getContext('2d');
-    paintRedactions(ctx, page.redactions, canvas.width, canvas.height);
-    if (cover) paintCovered(ctx, cover, { page: visibleSize(page), edits, redactions: page.redactions });
+    paintRedactions(ctx, barsOf(page), canvas.width, canvas.height);
+    // O que as edições escondem já saiu: a medida só faz falta ao texto do app, que tem a regra dele.
+    if (cover && edits.some((edit) => edit.type === 'text')) paintCovered(ctx, cover, { page: visibleSize(page), edits, redactions: barsOf(page) });
+    else if (cover) paintStack(ctx, edits, barsOf(page), visibleSize(page));
     const jpeg = new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer());
     const sideways = page.rotation % 180 !== 0;
     const width = sideways ? page.size.height : page.size.width;
@@ -2310,8 +2847,8 @@ async function rasterizePdfPage(page, quality, { cover = null, edits = [] } = {}
 async function hidePhoto(picture, page, cover, quality) {
   const canvas = withoutCovered(picture, cover);
   try {
-    paintRedactions(canvas.getContext('2d'), page.redactions, canvas.width, canvas.height); // as tarjas por último
-    return { jpeg: new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer()) };
+    paintRedactions(canvas.getContext('2d'), barsOf(page), canvas.width, canvas.height); // as tarjas por último
+    return { jpeg: new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer()), fused: true };
   } finally {
     canvas.width = canvas.height = 0;
   }
@@ -2339,7 +2876,7 @@ async function fusePhoto(picture, page, quality, { cover, edits }) {
   const canvas = photoOnSheet(left, page, Math.max(sheet.width, sheet.height) * scale, { edits: false, redact: false });
   left.width = left.height = 0;
   try {
-    paintCovered(canvas.getContext('2d'), cover, { page: sheet, edits, redactions: sheetRects(page.redactions, sheet), ready: true });
+    paintCovered(canvas.getContext('2d'), cover, { page: sheet, edits, redactions: sheetRects(barsOf(page), sheet), ready: true });
     const jpeg = new Uint8Array(await (await canvasToBlob(canvas, 'image/jpeg', quality.jpeg)).arrayBuffer());
     const { image: { x, y, w, h }, width, height } = sheet;
     return { jpeg, width, height, box: { x: 0, y: 0, w: width, h: height }, ocrBox: { x, y: height - y - h, w, h }, covered: true, fused: true };
@@ -2352,18 +2889,20 @@ async function fusePhoto(picture, page, quality, { cover, edits }) {
 // que as edições taparam), o mesmo com ele, e a edição tapada por outra sai do arquivo (flattenEdits). Só com pontos de
 // imagem escondidos (quiet), eles saem dela, e o texto e as edições ficam como estão. rewritten: as imagens já regravadas
 // neste arquivo, para as páginas que perdem o mesmo dividirem uma só.
-async function redactDocumentPage(page, { cover = null, edits = [], rewritten = new Map() } = {}) {
-  const { items, images } = shownLayout(page, cover?.quiet ? null : cover);
-  if (cover) {
+async function redactDocumentPage(page, { cover = null, edits = page.edits ?? [], rewritten = new Map() } = {}) {
+  const clean = await cleanLayout(page, edits);
+  const { items, images } = shownLayout(page, cover?.quiet ? null : cover, clean);
+  if (cover || clean !== page.layout) {
     items.forEach((item, i) => {
       if (item.type !== 'image') return;
-      if (!cover.hides(imageArea(page, item))) return;
+      if (!item.clean && !cover?.hides(imageArea(page, item))) return;
       if (!images.some((each) => each.item === item)) images.push({ item: (items[i] = { ...item }), areas: [] });
     });
   }
   for (const { item, areas } of images) {
     const source = item.jpeg;
-    const key = cover && hiddenKey(item, imageArea(page, item), page, cover, areas);
+    const own = cover ? hiddenKey(item, imageArea(page, item), page, cover, areas) : JSON.stringify(areas);
+    const key = cover || item.clean ? JSON.stringify([own, item.clean?.key]) : null;
     if (!rewritten.has(source)) rewritten.set(source, new Map());
     const versions = rewritten.get(source);
     item.jpeg = (key && versions.get(key)) || await rewriteImage(page, item, areas, cover);
@@ -2371,10 +2910,10 @@ async function redactDocumentPage(page, { cover = null, edits = [], rewritten = 
   }
   const built = { ...page.layout, items, rotation: page.rotation };
   if (!cover || cover.quiet) return built;
-  const flat = await flattenEdits(cover, { page: visibleSize(page), edits, redactions: page.redactions, make: newCanvas });
+  const flat = await flattenEdits(cover, { page: visibleSize(page), edits, redactions: barsOf(page), make: newCanvas });
   if (flat) await import('./edit-image.js'); // as tarjas feitas depois cortam a imagem (cutImages)
   let n = 0; // as caixas das tarjas vêm na ordem de page.redactions (redactLayout)
-  const said = items.map((item) => (item.type === 'redaction' && flat?.texts.has(page.redactions[n++]) ? { ...item, text: '' } : item));
+  const said = items.map((item) => (item.type === 'redaction' && flat?.texts.has(barsOf(page)[n++]) ? { ...item, text: '' } : item));
   return { ...built, items: said, edits: flat ? flat.edits : edits, covered: true };
 }
 
@@ -2383,10 +2922,17 @@ async function redactDocumentPage(page, { cover = null, edits = [], rewritten = 
 async function rewriteImage(page, item, areas, cover) {
   let canvas = document.createElement('canvas');
   try {
-    const source = item.full ? await item.full() : item.bitmap;
+    const ready = item.clean?.atSize; // já limpa neste tamanho (cleanLayout)
+    let source = item.full && !ready ? await item.full() : ready ? item.bitmap : item.source ?? item.bitmap;
+    if (item.clean && !ready) {
+      const { canvas: left } = item.clean.from(source);
+      if (item.full) source.width = source.height = 0;
+      source = left;
+    }
     const own = readJpegInfo(item.jpeg);
     const { width, height } = cover ? hideSize(source, item, cover) : source;
-    const size = cover ? hideSize(own, item, cover) : own;
+    const enlarged = item.clean?.grow.some((times) => times > 1) && { width: own.width * item.clean.grow[0], height: own.height * item.clean.grow[1] };
+    const size = enlarged || (cover ? hideSize(own, item, cover) : own);
     const grown = size.width !== own.width || size.height !== own.height;
     const grow = Math.max(width / own.width, height / own.height);
     canvas.width = width;
@@ -2402,7 +2948,7 @@ async function rewriteImage(page, item, areas, cover) {
     }
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(source, 0, 0, width, height);
-    if (item.full) source.width = source.height = 0;
+    if (!ready && (item.full || item.clean)) source.width = source.height = 0;
     for (const [x, y] of [[0, 0], [width - 1, height - 1], [width >> 1, height >> 1]]) {
       if (ctx.getImageData(x, y, 1, 1).data[3] !== 255) throw new Error('O canvas não desenhou a imagem');
     }
@@ -2446,7 +2992,7 @@ async function checkRedactions(bytes, sources, built, file, files) {
     throw redactionError(t('Não deu para conferir as tarjas (o leitor de PDF não carregou). Confira a conexão e tente de novo: o PDF não foi gerado.'));
   }
   for (const [n, page, cover, all] of checks) {
-    if (cover && textLeft(texts.get(n) ?? [], cover, built[n], { edits: all, redactions: page.redactions }).length) {
+    if (cover && textLeft(texts.get(n) ?? [], cover, built[n], { edits: all, redactions: barsOf(page) }).length) {
       throw redactionError(t('A conferência achou texto sob o que você tapou na página {n}: o PDF não foi gerado. Avise a gente, por favor.', { n: state.pages.indexOf(page) + 1 }));
     }
     if (!page.redactions?.length) continue;
@@ -2455,7 +3001,7 @@ async function checkRedactions(bytes, sources, built, file, files) {
     const { width, height, edits = all ?? [] } = built[n];
     const box = built[n].ocrBox ?? built[n].box;
     const above = (rect) => edits.filter((edit) => typeof edit.text === 'string' && isAbove(edit, rect)).map((edit) => edit.text);
-    const rects = page.redactions.map((rect) => ({
+    const rects = barsOf(page).map((rect) => ({
       ...rect,
       above: above(rect),
       ...(box ? {
@@ -2595,7 +3141,7 @@ async function coversIn(groups, list, extras, editsIn) {
         announce(t('Conferindo as edições da página {n} de {total}…', { n: i + 1, total: list.length }));
         const found = await measureCover(page, editsIn(g, p)).catch((err) => {
           console.error(err);
-          throw redactionError(coverError(page));
+          throw err?.name === 'RedactionError' ? err : redactionError(coverError(page));
         });
         cover = found ?? (cover && { ...cover }); // outro objeto: esta página é só deste arquivo
       }
@@ -2745,7 +3291,7 @@ els.outputFiles.addEventListener('click', (event) => {
   const thumb = event.target.closest('.output-thumb');
   if (!thumb || state.busy) return;
   const index = Number(thumb.dataset.index);
-  viewer.open(state.pages[index], t('Página {n} de {total}', { n: index + 1, total: state.pages.length }));
+  openViewer(state.pages[index], t('Página {n} de {total}', { n: index + 1, total: state.pages.length }));
 });
 
 // Vários arquivos: um download de cada vez (o navegador pode pedir permissão para baixar vários).
@@ -3043,6 +3589,7 @@ async function findInScannedPage(page, startEngine, { width, height }) {
 // o reconhecimento roda agora e fica guardado em page.ocr: gerar o PDF depois não lê de novo. Usado pela busca de
 // dados e pelo "Copiar texto" da tela cheia. always: lê também a página de PDF que já tem texto.
 async function ensureOcr(page, startEngine, always = false) {
+  await updateClean(page);
   const key = ocrKey(page);
   if (page.ocr?.key !== key || (always && page.ocr.hasText && !page.ocr.words.length)) {
     page.ocr = { key, ...(page.kind === 'pdf' ? await recognizePdfPage(startEngine, page, always) : await recognizePhoto(page, startEngine)) };
@@ -3053,11 +3600,11 @@ async function ensureOcr(page, startEngine, always = false) {
 // Foto: desenhada na resolução do OCR, já tarjada, e lida; o que o OCR achar sobre uma tarja também sai.
 async function recognizePhoto(page, startEngine) {
   const ocr = await startEngine();
-  const image = await decodeFile(page.file);
+  const image = await openPhoto(page, { maxSide: OCR_SIDE, extra: everyHiding(page) });
   let canvas;
   try {
     canvas = await renderPageAsync(image.source, image.width, image.height, {
-      rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: OCR_SIDE, redactions: page.redactions,
+      rotation: page.rotation, filter: page.filter, quad: page.quad, maxSide: OCR_SIDE, redactions: barsOf(page),
     });
   } finally {
     image.release();
@@ -3067,7 +3614,7 @@ async function recognizePhoto(page, startEngine) {
     paintForOcr(canvas, page);
     // Sem a página do PDF ainda, a resolução é estimada como a de uma folha A4.
     const words = await ocr.recognize(canvas, { dpi: Math.max(size.width, size.height) / 11.69 });
-    return { words: wordsLeft(page, filterWords(words, page.redactions), size), size };
+    return { words: wordsLeft(page, filterWords(words, barsOf(page)), size), size };
   } finally {
     canvas.width = canvas.height = 0;
   }
@@ -3170,8 +3717,8 @@ function showFindings(list, missed) {
   findings = list;
   const pages = new Set(list.map(({ index }) => index)).size;
   els.findSummary.textContent = `${t('{data} em {pages}. Desmarque o que não precisa ser tarjado.', { data: plural(list.length, '{n} dado', '{n} dados'), pages: plural(pages, '{n} página', '{n} páginas') })}${missed}`;
-  const tight = list.find(({ page }) => hasImage(page))?.page;
-  if (tight) els.findSummary.textContent += ` ${redactNote(tight)}`;
+  const image = list.find(({ page }) => hasImage(page))?.page;
+  if (image) els.findSummary.textContent += ` ${redactNote(image)}`;
   const byPage = new Map();
   list.forEach((found, i) => {
     if (!byPage.has(found.index)) byPage.set(found.index, []);
@@ -3222,7 +3769,7 @@ els.findApply.addEventListener('click', async () => {
     page.redactions = [...(page.redactions ?? []), ...rects.map((rect) => ({ ...rect, order: nextOrder() }))];
     // Foto: o texto do OCR continua valendo, sem o que ficou sob as tarjas novas, e não precisa reconhecer de novo.
     // Página de PDF tarjada vira imagem (já girada): o texto é lido de novo nela.
-    if (valid) page.ocr = { ...page.ocr, key: ocrKey(page), words: filterWords(page.ocr.words, page.redactions) };
+    if (valid) page.ocr = { ...page.ocr, key: ocrKey(page), words: filterWords(page.ocr.words, barsOf(page)) };
     touched.add(page);
   }
   discardPdf();
@@ -3282,7 +3829,8 @@ async function pageText(page, { signal, progress, note }) {
       return text;
     }
     // A leitura é sem o que as edições da página taparam; o que as de "em todas as páginas" tapam sai aqui.
-    const words = covers.reduce((list, { cover, edits }) => wordsLeft(page, list, size, { cover, edits, since: readCover(page) }), read);
+    const left = covers.reduce((list, { cover, edits }) => wordsLeft(page, list, size, { cover, edits, since: readCover(page) }), read);
+    const words = isPhoto(page) ? withWritten(page, left, size, covers.map(({ cover }) => cover)) : left;
     const text = plainText(words);
     const doubt = await hasTextInDoubt(page);
     if (!text) {
@@ -3294,11 +3842,23 @@ async function pageText(page, { signal, progress, note }) {
   });
 }
 
+// Foto com um carimbo ou uma edição grossa: a cópia traz também o que a pessoa escreveu. Decide a forma da edição, e não o que
+// está embaixo. A foto que já foi lida com as edições pintadas (paintForOcr) não precisa.
+function withWritten(page, words, shape, covers) {
+  const own = hiddenOf(page);
+  if (!own?.quiet) return words;
+  const sheet = photoSheet(shape);
+  const edits = page.edits ?? [];
+  if (!edits.some((edit) => edit.type === 'text') || !hidesLetters(edits, sheet, newCanvas)) return words;
+  return addWritten(words, [own, ...covers], { edits, redactions: sheetRects(barsOf(page), sheet), page: sheet, box: onSheet(sheet) });
+}
+
 // O que está tapado na página, medido de novo se for preciso: sem conseguir medir, nada é copiado.
 // @returns {Promise<Array<{cover: object, edits: object[]}>>} o que tapam as edições dela com as de "em todas as páginas",
 //   para cada jeito como ela sai nos arquivos; vazio quando não há nenhuma dessas, ou quando não tapam nada
 async function copyCovers(page) {
   try {
+    await updateClean(page);
     await updateCover(page);
     if (coverFailed(page)) throw new Error('A medida falhou de novo.');
     const out = [];

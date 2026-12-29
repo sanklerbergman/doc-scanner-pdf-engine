@@ -6,9 +6,13 @@ import { layoutChars, redactLayout, redactionColor, toRotatedRects, toUnrotated 
 import { flateImage, flatePixels, imageCuts, imageRecord, pixelCuts, storeImage } from './edit-media.js';
 import { canvasToBlob } from './imaging.js';
 import { redrawImage } from './image-source.js';
+import { MARGIN, above, coverage, hiddenParts, hides, mapOf, meets } from './page-clean.js';
+import { clearAreas, rectQuad } from './clear-area.js';
 import { layoutBoxes } from './page-text.js';
 import { ocrText } from './ocr-layer.js';
-import { paintEdits } from './edits.js';
+import { paintEdits, redactEdits } from './edits.js';
+import { replacementEdits, roomFor, textRuns, textWords } from './edit-text.js';
+import { textWidth } from './fonts.js';
 import { md5 } from './md5.js';
 
 export { findCovered, hideCovered, lettersOf, measureSide, paintCovered };
@@ -35,6 +39,102 @@ export function shownLetters(items, rotation, redactions = []) {
 
 /** As letras de uma página do Word, para achar a da cor do papel. */
 export const layoutLetters = (layout, rotation, redactions) => shownLetters(layoutBoxes(layout), rotation, redactions);
+
+/**
+ * Os trechos de texto à vista por cima das imagens da página: os do Word e os que o app escreve. O que está sob o que a
+ * pessoa cobriu não conta.
+ * @param {{layout?: object, rotation?: number, edits: object[], extras: object[][], rects: object[]}} content extras: as
+ *   edições de "em todas as páginas", uma lista para cada arquivo; rects: as tarjas do tamanho em que foram feitas
+ * @param {object[]} near só os que encostam nestas caixas
+ * @param {{page: {width: number, height: number}, make: Function}} view a página como aparece, em pontos
+ * @returns {Array<{x0: number, y0: number, x1: number, y1: number, edit?: object}>} de 0 a 1 na página como aparece
+ */
+export function textOver({ layout = null, rotation = 0, edits, extras, rects }, near, { page, make }) {
+  const out = [];
+  const add = (runs, edit) => { for (const run of runs) if (near.some((box) => meets(box, run))) out.push(edit ? { ...run, edit } : run); };
+  if (layout) {
+    const { items } = redactLayout(layout, toUnrotated(rects, rotation));
+    const boxes = toRotatedRects(layoutBoxes({ ...layout, items }), rotation);
+    const close = items.filter((item) => item.type === 'text').filter((_, i) => near.some((box) => meets(box, roomFor(boxes[i], page, rotation % 180 !== 0))));
+    for (const extra of extras.length ? extras : [[]]) {
+      const gone = goneUnder([...edits, ...extra].filter(hides), rects, page, make);
+      const left = gone ? redactLayout({ ...layout, items: close }, [], (letter) => gone(toRotatedRects([letter], rotation)[0])).items : close;
+      add(toRotatedRects(layoutBoxes({ ...layout, items: left.map(trimmed) }), rotation).map(({ str, ...box }) => roomFor(box, page, rotation % 180 !== 0)));
+    }
+  }
+  for (const extra of extras.length ? extras : [[]]) {
+    const all = [...edits, ...extra];
+    all.forEach((edit, place) => {
+      if (edit.type !== 'text') return;
+      const upper = above(all, place, []).edits.filter((each) => meets(each, edit));
+      for (const left of redactEdits([edit], rects, page)) add(textRuns(left, page, goneUnder(upper, rects, page, make) ?? undefined), edit);
+    });
+  }
+  return out;
+}
+
+// O trecho sem os espaços do começo e do fim.
+function trimmed(item) {
+  const from = item.text.length - item.text.trimStart().length;
+  const x = [...item.text.slice(0, from)].reduce((sum, char) => sum + textWidth(char, item.font, item.size) + (char === ' ' ? item.wordSpacing ?? 0 : 0), item.x);
+  return { ...item, x, text: item.text.trim() };
+}
+
+const DRAWN = 4; // pixels por ponto em que um desenho é procurado sob a tarja
+const DRAWN_PIXELS = 2e6;
+const SPECK = 4; // com menos pixels de tinta que isto, é só a beira do traço
+/**
+ * Há algo escrito nestas caixas numa das edições: a tinta de um desenho ou, numa imagem posta, o que não é papel liso.
+ * @param {object[]} edits
+ * @param {object[]} boxes de 0 a 1 na página como aparece
+ * @param {{page: {width: number, height: number}, make: Function}} view a página como aparece, em pontos
+ */
+export function inkIn(edits, boxes, { page, make }) {
+  return edits.some((edit) => {
+    const [padX, padY] = [2 / page.width, 2 / page.height]; // o traço passa um pouco da caixa do desenho
+    const around = { x0: edit.x0 - padX, y0: edit.y0 - padY, x1: edit.x1 + padX, y1: edit.y1 + padY };
+    const near = boxes.filter((box) => meets(box, edit.type === 'image' ? edit : around));
+    if (!near.length) return false;
+    if (edit.type !== 'image') return near.some((box) => drawnIn(edit, { x0: Math.max(box.x0, around.x0), y0: Math.max(box.y0, around.y0), x1: Math.min(box.x1, around.x1), y1: Math.min(box.y1, around.y1) }, page, make));
+    const record = imageRecord(edit.image);
+    if (!record?.picture) return false;
+    const { width, height } = record.picture;
+    const map = mapOf(imageUnit(edit, { width, height }));
+    const inside = near.map((box) => ({ x0: Math.max(box.x0, edit.x0), y0: Math.max(box.y0, edit.y0), x1: Math.min(box.x1, edit.x1), y1: Math.min(box.y1, edit.y1) }));
+    return (record.mask ? ['#ffffff', '#000000'] : ['#ffffff']).some((color) => { // transparente: a tinta é a que difere de um dos fundos
+      const canvas = make(width, height);
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(record.picture, 0, 0, width, height);
+      const { written } = clearAreas(ctx, [{ shown: inside.map((box) => rectQuad(box, map)) }], 0);
+      canvas.width = canvas.height = 0;
+      return written;
+    });
+  });
+}
+
+function drawnIn(edit, { x0, y0, x1, y1 }, page, make) {
+  const [w, h] = [(x1 - x0) * page.width, (y1 - y0) * page.height];
+  const s = Math.min(DRAWN, Math.sqrt(DRAWN_PIXELS / (w * h)));
+  const canvas = make(Math.max(1, Math.ceil(w * s)), Math.max(1, Math.ceil(h * s)));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  paintEdits(ctx, [edit], page, { x: -x0 * page.width * s, y: -y0 * page.height * s, width: page.width * s, height: page.height * s });
+  const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  let ink = 0;
+  for (let p = 3; p < data.length; p += 4) if (data[p] > 60) ink++;
+  canvas.width = canvas.height = 0;
+  return ink >= SPECK;
+}
+
+// A letra (a caixa dela, de 0 a 1) que estas edições tiram: a coberta em LETTER por uma área cheia, ou na metade por traços.
+function goneUnder(over, rects, page, make) {
+  if (!over.length) return null;
+  const { wide, thin } = coverage(over, rects, page, { scale: 8, make });
+  const share = (boxes, letter) => boxes.reduce((sum, box) => sum + (meets(box, letter)
+    ? (Math.min(box.x1, letter.x1) - Math.max(box.x0, letter.x0)) * (Math.min(box.y1, letter.y1) - Math.max(box.y0, letter.y0)) : 0), 0) / ((letter.x1 - letter.x0) * (letter.y1 - letter.y0));
+  return (letter) => { const full = share(wide, letter); return full > LETTER || full + share(thin, letter) > LEFT; };
+}
 
 // ---------- Texto do OCR ----------
 
@@ -70,6 +170,38 @@ export function keepWords(words, cover, { edits, redactions, box = { x0: 0, y0: 
     out.push(word);
   }
   return out;
+}
+
+/**
+ * As palavras lidas de uma foto com as que a pessoa escreveu por cima dela, na altura de cada linha. As que outra edição ou
+ * uma tarja tapou ficam de fora.
+ * @param {object[]} words medidas de 0 a 1 em box
+ * @param {import('./covered.js').Cover[]} covers o que estas edições, sozinhas e com outras depois delas, tapam
+ * @param {{edits: object[], redactions?: object[], page: {width: number, height: number}, box: object}} options
+ */
+export function addWritten(words, covers, { edits, redactions = [], page, box }) {
+  const typed = layersOf(edits, redactions, page).flatMap((layer) => layer.edits).filter((edit) => edit.type === 'text' && !edit.written)
+    .flatMap((edit) => linesOf(textWords(edit, page).filter((word) => !covers.some((cover) => cover.shareOf(edit.place, word) > ANY))));
+  const out = linesOf(words);
+  const top = (line) => Math.min(...line.map((word) => word.y0));
+  for (const line of typed) {
+    const y = (top(line) - box.y0) / (box.y1 - box.y0);
+    const next = out.findIndex((other) => top(other) > y);
+    out.splice(next < 0 ? out.length : next, 0, line);
+  }
+  return out.flat();
+}
+// Palavras em linhas: cada uma acaba na que tem last.
+function linesOf(words) {
+  const lines = [];
+  let line = [];
+  words.forEach((word, i) => {
+    line.push(word);
+    if (!word.last && i < words.length - 1) return;
+    lines.push([...line.slice(0, -1), { ...word, last: true }]);
+    line = [];
+  });
+  return lines;
 }
 
 // ---------- Word ----------
@@ -143,7 +275,7 @@ export function paintItem(ctx, item, { layout, rotation }, cover, grow = 1) {
 }
 
 // Da página, de 0 a 1, à imagem de pé, em pixels: a caixa da edição e o giro dela.
-function imageUnit({ x0, y0, x1, y1, turn = 0 }, { width, height }) {
+export function imageUnit({ x0, y0, x1, y1, turn = 0 }, { width, height }) {
   const [w, h] = [x1 - x0, y1 - y0];
   return {
     0: [width / w, 0, 0, height / h, (-x0 * width) / w, (-y0 * height) / h],
@@ -151,6 +283,69 @@ function imageUnit({ x0, y0, x1, y1, turn = 0 }, { width, height }) {
     180: [-width / w, 0, 0, -height / h, (x1 * width) / w, (y1 * height) / h],
     270: [0, height / w, -width / h, 0, (y1 * width) / h, (-x0 * height) / w],
   }[((turn % 360) + 360) % 360];
+}
+
+// Desenha a imagem guardada (stored, de redrawImage).
+const storedPixels = (record) => async (ctx) => {
+  const { width, height } = record;
+  if (record.kind === 'flate') {
+    const image = ctx.getImageData(0, 0, width, height);
+    image.data.set(await flatePixels(record));
+    ctx.putImageData(image, 0, 0);
+    return;
+  }
+  const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+};
+
+/**
+ * O tamanho em que uma imagem do Editar perde o que foi escondido, em pixels: o do arquivo de onde ela veio ou, no aparelho que
+ * não o desenha inteiro (stored), o da imagem guardada.
+ */
+export const ownSize = (record) => (record.own && !record.stored ? record.own : { width: record.width, height: record.height });
+
+const PREVIEW_SIDE = 1200;
+/**
+ * As edições com cada imagem posta no Editar já sem o que as edições e as tarjas feitas depois dela escondem, com a margem
+ * (page-clean.js): é com elas que a página é medida e mostrada. A imagem que vai para o arquivo sai de hideImages.
+ * @param {object[]} edits
+ * @param {{page: {width: number, height: number}, rects: object[], shown: object[][], make: Function}} view as tarjas na página
+ *   como aparece e, na mesma ordem, as caixas em que cada uma é pintada
+ * @returns {Promise<{edits: object[], written: boolean, again: boolean}>} again: o aparelho não desenhou o arquivo de uma delas,
+ *   e a margem agora é a da imagem guardada: as tarjas mudam de tamanho, e é preciso repetir
+ */
+export async function cleanImages(edits, { page, rects, shown, make }) {
+  let written = false;
+  let again = false;
+  const out = [...edits];
+  for (const [place, edit] of edits.entries()) {
+    const record = edit.type === 'image' && imageRecord(edit.image);
+    if (!record) continue;
+    const upper = above(edits, place, rects);
+    if (!upper.edits.length && !upper.rects.length) continue;
+    const bars = { rects: upper.rects, shown: shown.filter((_, i) => upper.rects.includes(rects[i])) };
+    const partsAt = (size) => hiddenParts(upper, { page, map: mapOf(imageUnit(edit, size)), area: edit, bars, make });
+    if (!partsAt(ownSize(record)).length) continue;
+    // A margem é inteira nos pixels em que a imagem é limpa, os do arquivo ou os da guardada.
+    const clean = (ctx) => clearAreas(ctx, partsAt({ width: ctx.canvas.width, height: ctx.canvas.height }), MARGIN);
+    const canvas = await redrawImage(record, { make, stored: storedPixels(record), paint: (ctx, small) => {
+      if (small) return;
+      const stored = !!record.own && (ctx.canvas.width !== record.own.width || ctx.canvas.height !== record.own.height);
+      if (stored !== !!record.stored) { record.stored = stored; again = true; }
+      if (clean(ctx).written) written = true;
+    } });
+    const scale = Math.min(1, PREVIEW_SIDE / Math.max(canvas.width, canvas.height));
+    const picture = make(Math.max(1, Math.round(canvas.width * scale)), Math.max(1, Math.round(canvas.height * scale)));
+    const ctx = picture.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(canvas, 0, 0, picture.width, picture.height);
+    canvas.width = canvas.height = 0;
+    const id = `clean-${Math.random().toString(36).slice(2)}`;
+    storeImage(id, { ...record, get lossy() { return record.lossy; }, picture, clean });
+    out[place] = { ...edit, image: id };
+  }
+  return { edits: out, written, again };
 }
 
 /**
@@ -162,25 +357,18 @@ function imageUnit({ x0, y0, x1, y1, turn = 0 }, { width, height }) {
  */
 export async function hideImages(edits, under, make) {
   const out = [...edits];
-  for (const [place, cover] of under) {
+  const cleaned = edits.flatMap((edit, place) => (!under?.has(place) && imageRecord(edit.image)?.clean ? [[place, null]] : []));
+  for (const [place, cover] of [...under ?? [], ...cleaned]) {
     const edit = edits[place];
     const record = imageRecord(edit.image);
     if (!record) throw new Error('A imagem da edição não está mais na memória');
     const { width, height, kind } = record;
     const canvas = await redrawImage(record, {
       make,
-      stored: async (ctx) => {
-        if (kind === 'flate') {
-          const image = ctx.getImageData(0, 0, width, height);
-          image.data.set(await flatePixels(record));
-          ctx.putImageData(image, 0, 0);
-          return;
-        }
-        const bitmap = await createImageBitmap(new Blob([record.data], { type: 'image/jpeg' }));
-        ctx.drawImage(bitmap, 0, 0, width, height);
-        bitmap.close();
-      },
+      stored: storedPixels(record),
       paint: (ctx, again) => {
+        if (!again) record.clean?.(ctx);
+        if (!cover) return;
         if (!again) hideCovered(ctx, cover, imageUnit(edit, ctx.canvas));
         for (const bar of cover.bars) { // as partes sob as tarjas saem já aqui, na cor delas
           ctx.fillStyle = redactionColor(bar);
@@ -260,7 +448,10 @@ export async function flattenEdits(cover, { page, edits, redactions = [], make }
 export function textLeft(boxes, cover, built, { edits, redactions }) {
   if (built.fused) {
     const read = flat((built.ocr ?? []).map((word) => ocrText(word.text)).join(''));
-    return boxes.filter(({ str }) => !read.includes(flat(str)));
+    if (built.covered) return boxes.filter(({ str }) => !read.includes(flat(str)));
+    const texts = written(edits, redactions); // a foto em que as edições continuam texto
+    const own = writtenWords(edits, redactions, built);
+    return boxes.filter((box) => cover.share(box) > 0 && !read.includes(flat(box.str)) && !texts.some((text) => text.includes(flat(box.str))) && !joined(box, own));
   }
   // Word: as letras que ficaram têm lugar exato. Nenhuma pode estar no que foi tapado, e o trecho lido do arquivo que
   // parece estar (a posição de cada letra dele é estimada) tem de ser feito só delas, no mesmo lugar.
@@ -269,12 +460,49 @@ export function textLeft(boxes, cover, built, { edits, redactions }) {
   const left = chars.filter((letter) => cover.share(toRotatedRects([letter], rotation)[0]) > LEFT).map(({ char, ...at }) => ({ str: char, ...at }));
   if (left.length) return left;
   const texts = written(edits, redactions);
+  const own = [...writtenWords(edits, redactions, built), ...chars.map(({ char, ...at }) => ({ ...toRotatedRects([at], rotation)[0], text: char }))];
   return boxes.filter((box) => {
     const [upright] = toUnrotated([box], rotation).map(({ quad, ...at }) => at); // as letras andam ao longo da linha antes do giro
     const words = box.str.split(/(\s+)/).flatMap((word) => [...word].map(() => flat(word))); // de cada letra, a palavra dela
     return lettersOf([upright]).some((letter) => cover.share(toRotatedRects([letter], rotation)[0]) > LEFT && !texts.some((text) => text.includes(words[letter.at])))
-      && !madeOf(chars, upright, built);
+      && !madeOf(chars, upright, built) && !joined(box, own);
   });
+}
+
+// As palavras que a pessoa escreveu e as lidas pelo OCR, com o lugar delas na página como aparece, de 0 a 1.
+function writtenWords(edits, redactions, built) {
+  const sideways = !built.jpeg && (built.rotation ?? 0) % 180 !== 0;
+  const page = sideways ? { width: built.height, height: built.width } : { width: built.width, height: built.height };
+  const { x, y, w, h } = built.ocrBox ?? built.box ?? { x: 0, y: 0, w: built.width, h: built.height };
+  const top = built.height - y - h;
+  const read = (built.ocr ?? []).map((word) => ({
+    text: ocrText(word.text), x0: (x + word.x0 * w) / built.width, x1: (x + word.x1 * w) / built.width, y0: (top + word.y0 * h) / built.height, y1: (top + word.y1 * h) / built.height,
+  }));
+  const typed = [...(edits ?? []).filter((edit) => edit.type === 'text'), ...replacementEdits(redactions ?? [], page)];
+  return [...typed.flatMap((edit) => textWords(edit, page)), ...read].map((word) => ({ ...word, text: flat(word.text) })).filter(({ text }) => text);
+}
+
+// O PDF.js junta num trecho só dois textos vizinhos: ele vale quando é feito destas palavras, na ordem em que estão na linha dele.
+function joined(box, words) {
+  const str = flat(box.str);
+  const tall = box.y1 - box.y0;
+  const wide = box.x1 - box.x0;
+  const [across, down] = box.quad ? [box.quad[1][0] - box.quad[0][0], box.quad[1][1] - box.quad[0][1]] : [];
+  const stands = box.quad ? Math.abs(down) > Math.abs(across) : box.stands ?? (tall > wide && str.length > 1); // texto de pé
+  const turned = box.quad ? across < 0 : box.turned; // de cabeça para baixo: a linha anda para a esquerda
+  const [from, to, low, high] = stands ? ['y0', 'y1', 'x0', 'x1'] : ['x0', 'x1', 'y0', 'y1'];
+  const slack = SAME * (box[high] - box[low]);
+  const line = words.filter((word) => {
+    const middle = (word[low] + word[high]) / 2;
+    const along = (word[from] + word[to]) / 2;
+    return middle > box[low] - slack && middle < box[high] + slack && along > box[from] - slack && along < box[to] + slack && str.includes(word.text);
+  }).sort((a, b) => a[from] - b[from]);
+  const reach = (list) => {
+    const ends = new Set([0]); // até onde o trecho já foi feito
+    for (const { text } of list) for (const end of [...ends]) if (str.startsWith(text, end)) ends.add(end + text.length);
+    return ends.has(str.length);
+  };
+  return reach(line) || ((stands || turned) && reach([...line].reverse())); // stands: de baixo para cima
 }
 
 // O trecho lido do arquivo é feito só destas letras, no lugar em que elas estão. box: antes do giro, de 0 a 1.

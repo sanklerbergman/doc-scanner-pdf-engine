@@ -174,7 +174,8 @@ async function missesImage(page) {
  * @param {number} index página, a partir de 0
  * @param {{maxSide: number, rotation?: number, check?: number, wait?: number}} options rotation: giro extra pedido no app; check: de
  *   quanto em quanto tempo (ms) ver se o worker responde; wait: quanto esperar (ms) pelos decodificadores pedidos de novo
- * @returns {Promise<HTMLCanvasElement & {missing: boolean}>} missing: alguma imagem da página ficou fora do desenho
+ * @returns {Promise<HTMLCanvasElement & {missing: boolean, images?: object[]}>} missing: alguma imagem da página ficou fora do
+ *   desenho; images: com a opção images, onde está cada imagem (imagesOf)
  */
 export const renderPdfPage = (key, bytes, index, options) => oneAtATime(async () => {
   // Sem o arquivo ainda ao alcance, fica o worker que está no ar: ele abre todo o resto.
@@ -188,7 +189,47 @@ export const renderPdfPage = (key, bytes, index, options) => oneAtATime(async ()
   }
 });
 
-async function draw(key, bytes, index, { maxSide, rotation = 0 }) {
+const by = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+
+// Onde está cada imagem da página como aparece, de 0 a 1, com quantos pixels ela tem na largura (across) e na altura (down) dali.
+async function imagesOf(page, viewport) {
+  const { fnArray, argsArray } = await page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.ENABLE });
+  const { OPS } = pdfjs;
+  const out = [];
+  let matrix = viewport.transform;
+  const stack = [];
+  const add = (width, height, m = matrix) => {
+    if (!(width > 0 && height > 0)) return;
+    const xs = [m[4], m[4] + m[0], m[4] + m[2], m[4] + m[0] + m[2]].map((v) => v / viewport.width);
+    const ys = [m[5], m[5] + m[1], m[5] + m[3], m[5] + m[1] + m[3]].map((v) => v / viewport.height);
+    const upright = Math.abs(m[0]) >= Math.abs(m[1]);
+    const [x0, y0, x1, y1] = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+    if (x1 > x0 && y1 > y0) out.push({ x0, y0, x1, y1, across: upright ? width : height, down: upright ? height : width });
+  };
+  fnArray.forEach((fn, i) => {
+    const args = argsArray[i];
+    if (fn === OPS.save) stack.push(matrix);
+    else if (fn === OPS.restore) matrix = stack.pop() ?? matrix;
+    else if (fn === OPS.transform) matrix = by(matrix, args);
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push(matrix); if (args[0]) matrix = by(matrix, args[0]); }
+    else if (fn === OPS.paintFormXObjectEnd || fn === OPS.endAnnotation) matrix = stack.pop() ?? matrix;
+    else if (fn === OPS.beginAnnotation) { stack.push(matrix); for (const m of [args[2], args[3]]) if (m) matrix = by(matrix, m); }
+    else if (fn === OPS.paintImageXObject) add(args[1], args[2]);
+    else if (fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject) add(args[0].width, args[0].height);
+    else if (fn === OPS.paintImageXObjectRepeat) {
+      const { width, height } = page.objs.has(args[0]) ? page.objs.get(args[0]) : {};
+      for (let p = 0; p < args[3].length; p += 2) add(width, height, by(matrix, [args[1], 0, 0, args[2], args[3][p], args[3][p + 1]]));
+    } else if (fn === OPS.paintInlineImageXObjectGroup) for (const { transform, w, h } of args[1]) add(w, h, by(matrix, transform)); // muitas pequenas, juntas pelo PDF.js
+    else if (fn === OPS.paintImageMaskXObjectGroup) for (const { width, height, transform } of args[0]) add(width, height, by(matrix, transform));
+    else if (fn === OPS.paintImageMaskXObjectRepeat) {
+      const [{ width, height } = {}, a, b, c, d, places] = args;
+      for (let p = 0; p < places.length; p += 2) add(width, height, by(matrix, [a, b, c, d, places[p], places[p + 1]]));
+    }
+  });
+  return out;
+}
+
+async function draw(key, bytes, index, { maxSide, rotation = 0, images = false }) {
   const doc = await load(key, bytes);
   const page = await doc.getPage(index + 1);
   try {
@@ -205,6 +246,7 @@ async function draw(key, bytes, index, { maxSide, rotation = 0 }) {
     // Anotações com aparência (campo preenchido, carimbo) entram no desenho, como no PDF novo.
     await page.render({ canvasContext: ctx, canvas, viewport, annotationMode: pdfjs.AnnotationMode.ENABLE }).promise;
     canvas.missing = missed > before || await missesImage(page);
+    if (images) canvas.images = await imagesOf(page, viewport);
     return canvas;
   } finally {
     page.cleanup();
@@ -216,16 +258,24 @@ async function draw(key, bytes, index, { maxSide, rotation = 0 }) {
 function itemBox(item, viewport) {
   const [, b, c, d, e, f] = item.transform;
   const height = item.height || Math.hypot(c, d);
-  if (b || c) return tiltedBox(item, viewport, height);
+  if (b || c || item.transform[0] < 0) return tiltedBox(item, viewport, height);
   const corners = [[e, f - height * 0.2], [e + item.width, f + height * 0.8]].map(([x, y]) => viewport.convertToViewportPoint(x, y));
   const xs = corners.map(([x]) => x / viewport.width);
   const ys = corners.map(([, y]) => y / viewport.height);
-  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), ...lineOf(item, viewport) };
 }
 
-// Trecho inclinado (a camada do OCR numa página torta, texto girado de outro PDF): os quatro cantos, ao longo da
-// linha de base e na direção do alto das letras, em quad; a caixa é a reta que envolve os quatro. A conferência das
-// tarjas usa os cantos (redact.js): a caixa reta de uma linha inclinada inteira passa por cima das linhas vizinhas.
+// Com a página virada, para onde a linha anda nela: stands, de pé; turned, de cabeça para baixo.
+function lineOf({ width, transform: [, , , , e, f] }, viewport) {
+  const [[ax, ay], [bx, by]] = [viewport.convertToViewportPoint(e, f), viewport.convertToViewportPoint(e + width, f)];
+  if (Math.abs(by - ay) > Math.abs(bx - ax)) return { stands: true };
+  return bx < ax ? { turned: true } : {};
+}
+
+// Trecho inclinado ou de cabeça para baixo (a camada do OCR numa página torta, texto girado de outro PDF): os quatro
+// cantos, ao longo da linha de base e na direção do alto das letras, em quad; a caixa é a reta que envolve os quatro. A
+// conferência das tarjas usa os cantos (redact.js): a caixa reta de uma linha inclinada inteira passa por cima das
+// linhas vizinhas.
 function tiltedBox(item, viewport, height) {
   const [a, b, c, d, e, f] = item.transform;
   const along = Math.hypot(a, b) || 1;

@@ -12,11 +12,16 @@ import { makeDocx, p, drawing } from './docx.js';
 
 const STEP = 6;
 const SCENE = { width: 1200, height: 900 }; // a imagem de scene
+const recorded = new Map();
+/** Os pontos do canvas de onde saiu uma imagem do PDF, no tamanho de base. */
+export const pointsOf = (bytes) => recorded.get(Buffer.from(bytes).toString('latin1'));
 before(async () => {
   while (!deps) await new Promise((resolve) => { setImmediate(resolve); }); // o app do cover-flow.js já montado
   // As miniaturas e as telas cheias, maiores, seguem com o formato rápido de canvas.js.
   Canvas.prototype.toBlob = function toBlob(done, type) {
-    done(new Blob([this.width * this.height < 300000 || (this.width === SCENE.width && this.height === SCENE.height) ? encodeJpeg(this, { step: STEP }) : jpegOf(this)], { type }));
+    const bytes = this.width * this.height < 300000 || (this.width === SCENE.width && this.height === SCENE.height) ? encodeJpeg(this, { step: STEP }) : jpegOf(this);
+    if (this.width === BASE.width && this.height === BASE.height) recorded.set(Buffer.from(bytes).toString('latin1'), { width: this.width, height: this.height, data: this.data.slice() });
+    done(new Blob([bytes], { type }));
   };
   const create = globalThis.createImageBitmap;
   globalThis.createImageBitmap = async (source, ...rest) => {
@@ -74,7 +79,7 @@ export function wordWith(canvas, { size: [w, h], times = 1, attrs = '', fill = '
 }
 
 // ---------- O que tapa ----------
-const RAMP = 3; // pixels da imagem: a beira suave, por fora do miolo opaco
+export const RAMP = 3; // pixels da imagem: a beira suave, por fora do miolo opaco
 async function soft(x0, y0, x1, y1, ramp) {
   const k = 60 / (x1 - x0);
   const canvas = makeCanvas(60, Math.max(1, Math.round((y1 - y0) * k)));

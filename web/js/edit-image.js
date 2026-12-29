@@ -101,7 +101,7 @@ export async function prepareImage(file) {
     const id = await contentId(encoded);
     // A cópia fica para quando uma parte da imagem tiver de sair, menos se a imagem guardada já tem os mesmos pixels.
     const same = encoded.kind === 'flate' && !reduced;
-    if (!imageRecord(id)) storeImage(id, { ...encoded, picture: previewOf(canvas), ...(same ? {} : { file: copy, lossy: header.type === 'jpeg' }) });
+    if (!imageRecord(id)) storeImage(id, { ...encoded, picture: previewOf(canvas), own: { width: image.width, height: image.height }, ...(same ? {} : { file: copy, lossy: header.type === 'jpeg' }) });
     return { id, width, height, reduced };
   } finally {
     canvas.width = canvas.height = 0;

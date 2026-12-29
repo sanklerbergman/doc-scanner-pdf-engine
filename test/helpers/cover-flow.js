@@ -26,8 +26,9 @@ const RED = [220, 0, 0];
 export let app;
 export let deps; // o que o app entrega à tela cheia: as mesmas funções que o Editar chama
 // extra: as edições de "em todas as páginas"; broken: o app erra de propósito, e o que foi tapado segue para o arquivo;
-// late: o mesmo no Word, só na hora de escrever o PDF; failing: quantas das próximas medidas falham.
-export const state = { extra: null, broken: false, late: false, failing: 0 };
+// late: o mesmo no Word, só na hora de escrever o PDF; failing: quantas das próximas medidas falham; undrawn: quantos dos próximos
+// desenhos de página de PDF falham; unlisted: em quantos deles falta a lista das imagens; listed: quantas imagens houve na lista de cada um.
+export const state = { extra: null, broken: false, late: false, failing: 0, undrawn: 0, unlisted: 0, listed: [] };
 let original = null; // o layout do Word antes de sair o que foi tapado
 let allPagesChanged = () => {};
 before(async () => {
@@ -47,6 +48,12 @@ before(async () => {
         return real.findCovered(options);
       },
     }),
+    'pdf-open.js': (real) => ({ drawPdfPage: async (doc, info, options) => {
+      if (state.undrawn > 0) { state.undrawn--; return { canvas: makeCanvas(30, 40), real: false }; }
+      const drawn = await real.drawPdfPage(doc, info, options);
+      if (options.images) state.listed.push(drawn.images?.length);
+      return options.images && state.unlisted > 0 ? (state.unlisted--, { ...drawn, images: undefined }) : drawn;
+    } }),
     'pdf.js': (real) => ({ buildPdf: (pages, ...rest) => real.buildPdf(pages.map((page) => (page.fused && state.broken ? { ...page, ocr: LEFTOVER }
       : page.covered && !page.fused && state.late ? { ...page, items: original.items } : page)), ...rest) }),
     'ocr.js': () => ({ startOcr: async () => ({ workers: 1, recognize: async (canvas) => readCanvas(canvas), cancel() {}, terminate() {} }), preloadOcr() {}, lowConfidence: () => false }),
@@ -177,7 +184,7 @@ export const FILES = {
   word: () => new File([makeDocx({ body: `${p(SECRET, { rPr: '<w:color w:val="DC0000"/><w:sz w:val="40"/>' })}${p('', { pPr: '<w:spacing w:before="4000"/>' })}${p(OPEN, { rPr: '<w:sz w:val="40"/>' })}${SHEET}` })], 'd.docx'),
 };
 export async function open(kind, count = 1, file = FILES[kind]()) {
-  Object.assign(state, { extra: null, broken: false, late: false, failing: 0 });
+  Object.assign(state, { extra: null, broken: false, late: false, failing: 0, undrawn: 0, unlisted: 0, listed: [] });
   for (let i = 0; i < 2 && deps.step(null, 1); i++) await app.find('#clear').fire('click'); // o segundo toque confirma
   for (const [id, value] of Object.entries({ '#filter-all': 'original', '#page-size': 'fit', '#margin': 'none', '#quality': 'light', '#pdf-compress': 'none', '#output-mode': 'single', '#ranges': '' })) app.find(id).value = value;
   for (const id of ['#ocr', '#pdfa', '#protect']) app.find(id).checked = false;
@@ -252,10 +259,12 @@ export const opaque = (...at) => {
   return { type: 'image', ...box(...at), image: 'azul', order: order++ };
 };
 export const ink = (strokes, width) => ({ ...inkFromStrokes(strokes.map((s) => s.map(([x, y]) => [x / 300, y / 400])), { color: '#1d4ed8', width }, PAGE), order: order++ });
-export const words = (text, size, x, y) => {
-  const edit = textEdit({ text, size }, [0.5, 0.5], PAGE);
+/** Um texto do Editar numa folha de outro tamanho; x e y continuam na página de 300 x 400. */
+export const wordsOn = (sheet, text, size, x, y) => {
+  const edit = textEdit({ text, size }, [0.5, 0.5], sheet);
   return { ...edit, x0: x / 300, y0: y / 400, x1: x / 300 + edit.x1 - edit.x0, y1: y / 400 + edit.y1 - edit.y0, order: order++ };
 };
+export const words = (text, size, x, y) => wordsOn(PAGE, text, size, x, y);
 // thick: na foto a folha tem 595 pontos de largura, o dobro das outras páginas.
 export const COVER = {
   'imagem opaca': () => [opaque(34, 78, 170, 108)],
@@ -271,6 +280,7 @@ export const KEEP = {
     { type: 'highlight', ...box(36, 80, 165, 106), tint: '#33cc66', order: order++ }, { ...watermarkEdit('CÓPIA'), order: order++ },
   ],
 };
+export const ROOM = /^Para proteger o que você escondeu, /; // a margem passa por cima de algo escrito na imagem
 export const NOTE = { pdf: /sair como imagem/, scan: /sair como imagem/, photo: /^$/, word: /^$/ }; // em foto e Word, só o aviso à vista (#81)
 /** Se o app reconheceu que uma edição tapou conteúdo da página. */
 export const recognized = (page) => !!page.cover?.value?.noticed;

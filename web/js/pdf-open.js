@@ -56,7 +56,7 @@ export async function drawPdfPage(doc, page, options) {
       : await renderPdfPage(doc, ...previewOf(doc, page.index), options);
     const whole = canvas.missing ? await drawWithoutAbsent(doc, page.index, !!filled || (!!doc.security && !doubt), options) : null;
     if (whole) canvas.width = canvas.height = 0;
-    return { canvas: whole ?? canvas, real: true, missing: !whole && !!canvas.missing };
+    return { canvas: whole ?? canvas, real: true, missing: !whole && !!canvas.missing, images: (whole ?? canvas).images };
   } catch (err) {
     console.warn('Página de PDF sem desenho:', err);
     renderer = undefined; // tenta de novo na próxima (ex.: sem rede e sem cache na primeira vez)

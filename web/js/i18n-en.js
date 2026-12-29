@@ -135,10 +135,11 @@ export default {
   'Ferramentas de edição': 'Editing tools',
   'Ainda não garantimos que o que você esconder aqui saia do PDF. Até corrigirmos, não compartilhe um PDF com dado escondido.':
     'We can\'t guarantee yet that what you hide here is removed from the PDF. Until we fix this, don\'t share a PDF with hidden data.',
-  'Nas imagens, cubra com folga: deixe em volta do dado uma margem com quatro vezes a altura das letras dele. Tarja justa demais pode não esconder tudo.':
-    'On images, cover generously: leave a margin around the data four times as tall as its letters. A redaction that is too tight may not hide everything.',
-  'Tarja justa demais sobre uma imagem pode não esconder tudo. Antes de compartilhar, confira se há em volta do dado uma margem com quatro vezes a altura das letras dele. Se não houver, aumente a tarja e gere de novo. Se o dado for sensível, não compartilhe este PDF por enquanto.':
-    'A redaction that is too tight over an image may not hide everything. Before sharing, check that there is a margin around the data four times as tall as its letters. If not, enlarge the redaction and create the PDF again. If the data is sensitive, do not share this PDF for now.',
+  'Em foto ou imagem, deixe em volta do dado uma folga da altura de uma letra. Se a letra for miúda, como a de rodapé, deixe o dobro.': 'On a photo or image, leave a gap around the data as tall as one letter. If the letters are tiny, like in a footer, leave twice that.',
+  'Para proteger o que você escondeu, o app cobriu um pouco mais em volta. Confira se o texto ao lado continua legível.':
+    'To protect what you hid, the app covered a little more around it. Check that the text next to it is still readable.',
+  'Não deu para apagar uma parte da foto da página {n}: o PDF não foi gerado. Use uma foto menor e tente de novo.':
+    'Couldn\'t erase part of the photo on page {n}: the PDF was not created. Use a smaller photo and try again.',
   'Zoom da página': 'Page zoom',
   'Diminuir o zoom': 'Zoom out',
   'Diminuir o zoom (tecla −)': 'Zoom out (− key)',
@@ -384,6 +385,7 @@ export default {
   'Não deu para desenhar a página {n} (do PDF {name}) para reconhecer o texto. Confira a conexão e tente de novo.': 'Couldn\'t draw page {n} (from the PDF {name}) to recognize its text. Check your connection and try again.',
   'Não deu para apagar uma parte de uma imagem posta no Editar: o PDF não foi gerado. Ponha uma imagem menor e tente de novo.': 'Couldn\'t erase part of an image added in Edit: the PDF was not created. Use a smaller image and try again.',
   'Não deu para apagar uma parte de uma imagem da página {n}: o PDF não foi gerado. Diminua essa imagem no Word e tente de novo.': 'Couldn\'t erase part of an image on page {n}: the PDF was not created. Make that image smaller in Word and try again.',
+  'Não deu para apagar uma parte da página {n}: o PDF não foi gerado. Tente de novo.': 'Couldn\'t erase part of page {n}: the PDF was not created. Try again.',
   'Não deu para desenhar a página {n} (do PDF {name}) para tarjar: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}) to redact it: the PDF was not created.',
   'Não deu para desenhar a página {n} (do PDF {name}), que só pode sair como imagem: o PDF não foi gerado.': 'Couldn\'t draw page {n} (from the PDF {name}), which can only go out as an image: the PDF was not created.',
   'Não deu para desenhar uma imagem da página {n} (do PDF {name}). O PDF não foi gerado, para ela não sair em branco. Tire essa página e gere de novo.': 'Couldn\'t draw an image on page {n} (from {name}). The PDF wasn\'t created, so the image wouldn\'t come out blank. Remove that page and try again.',

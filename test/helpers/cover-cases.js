@@ -1,7 +1,7 @@
 // Os casos que toda página tem de passar (#54), um tipo de página por arquivo de teste (cover-flow-*.test.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { app, deps, state, open, generate, contents, until, said, words, opaque, box, turned, copied, allPages, nextOrder, recognized, SECRET, OPEN, COVER, KEEP, NOTE } from './cover-flow.js';
+import { app, deps, state, open, generate, contents, until, said, words, opaque, box, turned, copied, allPages, nextOrder, recognized, SECRET, OPEN, COVER, KEEP, NOTE, ROOM } from './cover-flow.js';
 
 // ---------- Preencher: a linha e o quadradinho ----------
 const FILL = {
@@ -165,7 +165,7 @@ export function coverCases(kind) {
       const page = await open(`${kind} suave`);
       const note = await deps.saveEdits(page, [opaque(102, 206, 158, 252)]);
       if (kind === 'pdf') assert.equal(note, '', 'com texto selecionável a perder, não conta');
-      else assert.match(note, NOTE[kind]);
+      else assert.match(note, kind === 'photo' ? ROOM : NOTE[kind]); // na foto, a margem passa da borda do trecho
       assert.equal(recognized(page), kind !== 'pdf');
     });
   }

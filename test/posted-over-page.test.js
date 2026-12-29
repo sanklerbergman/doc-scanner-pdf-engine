@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { box, contents, deps, generate, nextOrder, opaque, open } from './helpers/cover-flow.js';
 import { makeRawPdf } from './helpers/pdf.js';
+import { makeCanvas, jpegOf } from './helpers/canvas.js';
+import { storeImage } from '../web/js/edit-media.js';
 
 /** Uma página de PDF com uma linha de texto, com a base a 200 pontos do alto. */
 const lineOf = (text, size) => new File([makeRawPdf({
@@ -11,17 +13,27 @@ const lineOf = (text, size) => new File([makeRawPdf({
   5: { data: `BT 0 g /F ${size} Tf 100 200 Td (${text}) Tj ET` }, 9: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
 }).bytes], 'linha.pdf', { type: 'application/pdf' });
 const bar = (...at) => ({ ...box(...at), color: 'black', order: nextOrder() });
-// A linha, a imagem posta e a tarja, em pontos.
-const LINES = {
-  'a tarja sobre parte da imagem': { text: (digit) => `28${digit}93`, size: 7.37, image: [77.84, 165.92, 129.37, 200.49], at: [86.16, 185.1, 130.41, 193.96] },
-  'a tarja ao lado da imagem': { text: (digit) => `75${digit}6`, size: 7.65, image: [61.03, 193.57, 146.93, 200.62], at: [81.13, 200.81, 133.6, 231.73] },
+/** Uma imagem lisa, de side x side pixels. */
+const posted = (side, ...at) => {
+  const picture = makeCanvas(side, side);
+  picture.getContext('2d').fillStyle = '#2255aa';
+  picture.getContext('2d').fillRect(0, 0, side, side);
+  storeImage(`lisa-${side}`, { kind: 'jpeg', width: side, height: side, data: jpegOf(picture), picture });
+  return { type: 'image', ...box(...at), image: `lisa-${side}`, order: nextOrder() };
 };
-for (const [name, { text, size, image: [x0, y0, x1, y1], at }] of Object.entries(LINES)) {
+// A linha, a imagem posta (o lado dela, em pixels), a tarja e o que ela pinta, em pontos. A margem se mede na imagem: na de 40,
+// a tarja vai até a borda dela, em cima, embaixo e à esquerda; à direita, passa dela e fica como foi feita.
+const LINES = {
+  'a tarja sobre parte da imagem': { text: (digit) => `28${digit}93`, size: 7.37, side: 1200, image: [77.84, 165.92, 129.37, 200.49], at: [86.16, 185.1, 130.41, 193.96] },
+  'a tarja sobre parte de uma imagem de 40 por 40': { text: (digit) => `28${digit}93`, size: 7.37, side: 40, image: [77.84, 165.92, 129.37, 200.49], at: [86.16, 185.1, 130.41, 193.96], painted: [77.84, 165.92, 130.41, 200.49] },
+  'a tarja ao lado da imagem': { text: (digit) => `75${digit}6`, size: 7.65, side: 40, image: [61.03, 193.57, 146.93, 200.62], at: [81.13, 200.81, 133.6, 231.73] },
+};
+for (const [name, { text, size, side, image: [x0, y0, x1, y1], at, painted = at }] of Object.entries(LINES)) {
   test(`imagem posta sobre uma linha da página de PDF, com ${name}: o PDF não muda com o algarismo`, async () => {
     const made = [];
     for (const digit of '0123456789') {
       const page = await open('pdf', 1, lineOf(text(digit), size));
-      const image = opaque(x0, y0, x1, y1);
+      const image = posted(side, x0, y0, x1, y1);
       page.redactions = [bar(...at)];
       await deps.saveEdits(page, [image]);
       const pdf = await generate();
@@ -29,7 +41,7 @@ for (const [name, { text, size, image: [x0, y0, x1, y1], at }] of Object.entries
       const dot = whole.width / 300;
       let dark = 0;
       for (let y = Math.ceil(y0 * dot); y < y1 * dot; y++) for (let x = Math.ceil(99 * dot); x < 122 * dot; x++) { // só onde a linha está
-        if (x > (at[0] - 1) * dot && x < (at[2] + 1) * dot && y > (at[1] - 1) * dot && y < (at[3] + 1) * dot) continue;
+        if (x > (painted[0] - 1) * dot && x < (painted[2] + 1) * dot && y > (painted[1] - 1) * dot && y < (painted[3] + 1) * dot) continue;
         const q = (y * whole.width + x) * 4;
         if (whole.data[q] < 120 && whole.data[q + 2] < 120) dark++;
       }

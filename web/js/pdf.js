@@ -256,7 +256,7 @@ export function pageCovers(page) {
   const boxes = page.items.filter((item) => item.type === 'redaction').map((item) => ({
     ...(item.color ? { color: item.color } : {}), ...(item.text ? { text: item.text } : {}),
     ...(item.size > 0 ? { size: item.size } : {}), ...(item.family ? { family: item.family } : {}),
-    ...(item.order !== undefined ? { order: item.order } : {}),
+    ...(item.order !== undefined ? { order: item.order } : {}), ...(item.room ? { room: item.room } : {}),
     x0: item.x / page.width, x1: (item.x + item.w) / page.width, y0: item.y / page.height, y1: (item.y + item.h) / page.height,
   }));
   return toRotatedRects(boxes, page.rotation ?? 0);

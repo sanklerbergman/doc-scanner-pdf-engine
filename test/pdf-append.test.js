@@ -45,8 +45,8 @@ function verifyAll(bytes) {
   const ranges = [...text.matchAll(/\/ByteRange\s*\[\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s*\]/g)].map((m) => m.slice(1).map(Number));
   return ranges.map(([a, b, c, d]) => {
     assert.equal(a, 0);
-    const hex = text.slice(b + 1, c - 1).replace(/(00)+$/, '');
-    const cms = new Uint8Array(Buffer.from(hex.length % 2 ? `${hex}0` : hex, 'hex'));
+    // Os zeros do fim completam o espaço reservado, mas o último byte da assinatura também pode ser zero: vale o tamanho gravado nela.
+    const cms = new Uint8Array(Buffer.from(text.slice(b + 1, c - 1), 'hex'));
     const length = 4 + ((cms[2] << 8) | cms[3]);
     const { signed, digest, signature } = readSignedData(cms.subarray(0, length));
     const content = Buffer.concat([bytes.subarray(0, b), bytes.subarray(c, c + d)]);
@@ -88,6 +88,25 @@ test('coassinatura: a primeira assinatura continua válida depois da segunda, e 
   const update = latin1(two.subarray(one.length));
   assert.ok(update.includes(`/Filter /Adobe.PPKLite /SubFilter /ETSI.CAdES.detached /M (${pdfDate(TIME)})`));
   assert.doesNotMatch(update, /\/Name|\/Reason|\/Location|\/ContactInfo/);
+  first.discard();
+  second.discard();
+});
+
+test('coassinatura de um PDF cuja assinatura termina em zero: as duas valem', async () => {
+  const first = await openCertificate(fixture('certificados/titular-aes.pfx'), PASSWORD);
+  const second = await openCertificate(fixture('certificados/segundo-titular.pfx'), PASSWORD);
+  // Cada hora dá outra assinatura, e uma em 256 termina em zero.
+  let one = null;
+  for (let i = 0; i < 8000 && !one; i++) {
+    const bytes = await first.sign(PAGES.slice(0, 1), new Date(TIME.getTime() - i * 1000));
+    const [, b, c] = latin1(bytes).match(/\/ByteRange \[\d+ (\d+) (\d+) /).map(Number);
+    const cms = Buffer.from(latin1(bytes.subarray(b + 1, c - 1)), 'hex');
+    if (cms[3 + ((cms[2] << 8) | cms[3])] === 0) one = bytes;
+  }
+  assert.ok(one, 'nenhuma assinatura terminou em zero');
+  assert.deepEqual(verifyAll(one), ['PESSOA DE TESTE:00000000191']);
+  const two = await second.signExisting(await openPdf(one), TIME);
+  assert.deepEqual(verifyAll(two), ['PESSOA DE TESTE:00000000191', 'SEGUNDA PESSOA DE TESTE:00000000272']);
   first.discard();
   second.discard();
 });

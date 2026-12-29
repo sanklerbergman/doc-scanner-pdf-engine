@@ -37,6 +37,7 @@ export async function openDocument(file) {
       item.bitmap = image.bitmap;
       item.drawn = image.drawn;
       item.full = image.full;
+      item.size = image.size;
       return true;
     });
   }
@@ -121,7 +122,7 @@ async function openImage({ bytes, type }) {
 
 // Imagem na posição pedida: os bytes para o PDF e o bitmap da prévia, sempre iguais um ao outro.
 async function makeVariant({ bitmap, jpeg, photo }, orientation) {
-  if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap, drawn: !jpeg };
+  if (orientation === 1) return { jpeg: jpeg ?? (await drawJpeg(bitmap, { maxSide: MAX_IMAGE_SIDE, quality: 0.9 })).jpeg, bitmap, drawn: !jpeg, size: { width: bitmap.width, height: bitmap.height } };
   const options = { orientation, quality: REDRAWN_QUALITY, preview: true, maxSide: photo ? Infinity : MAX_IMAGE_SIDE };
   try {
     return await drawJpeg(bitmap, options);
@@ -201,15 +202,16 @@ function drawCanvas(bitmap, { orientation = 1, maxSide = Infinity, frame = { lef
   ctx.fillRect(0, 0, width, height);
   ctx.setTransform(...matrix);
   ctx.drawImage(bitmap, left, top, across, down);
-  return { canvas, reduced: scale < 1 };
+  const [wide, high] = [Math.round(frame.width), Math.round(frame.height)];
+  return { canvas, reduced: scale < 1, size: orientation > 4 ? { width: high, height: wide } : { width: wide, height: high } }; // size: o de antes de reduzir
 }
 
 async function drawJpeg(bitmap, { quality, preview = false, ...options }) {
-  const { canvas, reduced } = drawCanvas(bitmap, options);
+  const { canvas, reduced, size } = drawCanvas(bitmap, options);
   try {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
     if (!blob) throw new Error('falha ao converter');
-    return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null, drawn: true, reduced };
+    return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null, drawn: true, reduced, size };
   } finally {
     canvas.width = canvas.height = 0;
   }

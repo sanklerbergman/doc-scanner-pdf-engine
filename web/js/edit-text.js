@@ -159,6 +159,71 @@ function runs(line, index, hidden) {
   return out;
 }
 
+// Cada letra de uma edição de texto, linha por linha, com a caixa dela em pontos na página como aparece.
+function lettersIn(edit, page) {
+  const { size: frame, matrix } = editFrame(edit, page.width, page.height);
+  const { font, lines, size } = layout(edit, frame);
+  const at = ([x, y]) => [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]];
+  return lines.map((line, i) => {
+    const baseline = (PAD + i * LINE + BASE) * size;
+    let x = PAD * size;
+    return [...line].map((char) => {
+      const advance = textWidth(char, font, size);
+      const a = at([x, baseline - LETTER_TOP * size]);
+      const b = at([x + Math.max(advance, 0.02), baseline + LETTER_BOTTOM * size]);
+      x += advance;
+      return { char, x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), y0: Math.min(a[1], b[1]), y1: Math.max(a[1], b[1]) };
+    });
+  });
+}
+
+/**
+ * As palavras de uma edição de texto, com a caixa de 0 a 1 na página como aparece; last: a última da linha. A que perdeu uma
+ * letra para uma tarja (hidden) fica de fora.
+ */
+export function textWords(edit, page) {
+  const hidden = new Set((edit.hidden ?? []).map(([line, k]) => `${line}:${k}`));
+  return lettersIn(edit, page).flatMap((line, i) => {
+    const words = [];
+    let open = null;
+    line.forEach(({ char, x0, y0, x1, y1 }, k) => {
+      if (!char.trim()) { open = null; return; }
+      if (!open) words.push(open = { text: '', x0, y0, x1, y1, whole: true });
+      Object.assign(open, { text: open.text + char, x0: Math.min(open.x0, x0), y0: Math.min(open.y0, y0), x1: Math.max(open.x1, x1), y1: Math.max(open.y1, y1), whole: open.whole && !hidden.has(`${i}:${k}`) });
+    });
+    const left = words.filter((word) => word.whole);
+    return left.map((word, n) => ({ text: word.text, x0: word.x0 / page.width, y0: word.y0 / page.height, x1: word.x1 / page.width, y1: word.y1 / page.height, last: n === left.length - 1 }));
+  });
+}
+
+/**
+ * Onde há letra à vista de uma edição de texto, um trecho por vez, de 0 a 1 na página como aparece, com a folga dos acentos.
+ * De um trecho saem as letras tiradas por uma tarja (hidden) e as que gone aponta.
+ * @param {(letter: object) => boolean} [gone] recebe a caixa da letra, de 0 a 1
+ */
+export function textRuns(edit, page, gone = () => false) {
+  const hidden = new Set((edit.hidden ?? []).map(([line, k]) => `${line}:${k}`));
+  return lettersIn(edit, page).flatMap((line, i) => {
+    const runs = [];
+    let open = null;
+    line.forEach(({ char, ...at }, k) => {
+      const letter = { x0: at.x0 / page.width, y0: at.y0 / page.height, x1: at.x1 / page.width, y1: at.y1 / page.height };
+      if (!char.trim()) return;
+      if (hidden.has(`${i}:${k}`) || gone(letter)) { open = null; return; }
+      if (!open) runs.push(open = letter);
+      else Object.assign(open, { x0: Math.min(open.x0, letter.x0), y0: Math.min(open.y0, letter.y0), x1: Math.max(open.x1, letter.x1), y1: Math.max(open.y1, letter.y1) });
+    });
+    return runs.map((run) => roomFor(run, page, (edit.turn ?? 0) % 180 !== 0));
+  });
+}
+
+/** A caixa de um trecho de texto com a folga dos acentos e do que passa da linha. sideways: a linha está de pé na página. */
+export function roomFor({ x0, y0, x1, y1 }, page, sideways = false) {
+  const room = (sideways ? (x1 - x0) * page.width : (y1 - y0) * page.height) * ACCENT;
+  return { x0: x0 - room / page.width, y0: y0 - room / page.height, x1: x1 + room / page.width, y1: y1 + room / page.height };
+}
+const ACCENT = 0.25; // em alturas da letra
+
 registerEditType('text', {
   label: t('Texto'), gender: 'm', keepRatio: true,
   describe(edit) {
@@ -206,20 +271,11 @@ registerEditType('text', {
   },
   // Letra sob a tarja sai do arquivo, como no Word (redact.js): o resto da linha fica no mesmo lugar.
   redact(edit, rects, page) {
-    const { size: frame, matrix } = editFrame(edit, page.width, page.height);
-    const { font, lines, size } = layout(edit, frame);
     const boxes = rects.map((r) => ({ x0: r.x0 * page.width, y0: r.y0 * page.height, x1: r.x1 * page.width, y1: r.y1 * page.height }));
-    const at = ([x, y]) => [matrix[0] * x + matrix[2] * y + matrix[4], matrix[1] * x + matrix[3] * y + matrix[5]];
     const hidden = [];
     let visible = 0;
-    lines.forEach((line, i) => {
-      const baseline = (PAD + i * LINE + BASE) * size;
-      let x = PAD * size;
-      [...line].forEach((char, k) => {
-        const advance = textWidth(char, font, size);
-        const a = at([x, baseline - LETTER_TOP * size]);
-        const b = at([x + Math.max(advance, 0.02), baseline + LETTER_BOTTOM * size]);
-        const letter = { x0: Math.min(a[0], b[0]), x1: Math.max(a[0], b[0]), y0: Math.min(a[1], b[1]), y1: Math.max(a[1], b[1]) };
+    lettersIn(edit, page).forEach((line, i) => {
+      line.forEach(({ char, ...letter }, k) => {
         // Medidas na página como aparece: com o giro, a altura da letra pode estar na horizontal.
         const sideways = (edit.turn ?? 0) % 180 !== 0;
         const covered = boxes.some((box) => {
@@ -230,7 +286,6 @@ registerEditType('text', {
         });
         if (covered) hidden.push([i, k]);
         else if (char.trim()) visible++;
-        x += advance;
       });
     });
     if (!hidden.length) return [edit];
@@ -332,6 +387,14 @@ export function allPagesText(settings, { position, total, size: page }) {
 // altura da página) e a família (family) da letra do original. A conta não depende da unidade: pontos no PDF, pixels
 // na tela.
 
+// A tarja que cobre mais que o marcado (room, de 0 a 1 nela): o texto continua no lugar e no tamanho do que foi marcado.
+function roomOf(rect) {
+  if (!rect.room) return rect;
+  const [w, h] = [rect.x1 - rect.x0, rect.y1 - rect.y0];
+  const [a, b, c, d] = rect.room;
+  return { ...rect, x0: rect.x0 + a * w, y0: rect.y0 + b * h, x1: rect.x0 + c * w, y1: rect.y0 + d * h };
+}
+
 /** Cor do texto escrito por cima de uma tarja. */
 export const replacementColor = (rect) => (rect.color === 'white' ? '#000000' : '#ffffff');
 
@@ -343,7 +406,8 @@ export const replacementColor = (rect) => (rect.color === 'white' ? '#000000' : 
  */
 export function replacementEdits(rects, page) {
   const out = [];
-  for (const rect of rects ?? []) {
+  for (const each of rects ?? []) {
+    const rect = roomOf(each);
     const text = String(rect.text ?? '').replace(/\s+$/, '');
     if (!text.trim()) continue;
     const family = Object.hasOwn(FONTS, rect.family) ? rect.family : 'sans';

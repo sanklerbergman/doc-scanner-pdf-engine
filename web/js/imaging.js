@@ -119,6 +119,18 @@ function cropToQuad(source, width, height, quad, maxSide) {
   return out;
 }
 
+/** O tamanho da imagem que renderPage devolve. */
+export function drawnSize(width, height, { rotation = 0, maxSide = Infinity, quad = null }) {
+  if (quad) {
+    const size = quadSize(quad.map(([x, y]) => [x * width, y * height]), width, height);
+    const scale = Math.min(1, maxSide / Math.max(size.width, size.height));
+    [width, height] = [size.width, size.height].map((side) => Math.max(1, Math.round(side * scale)));
+  }
+  const scale = Math.min(1, maxSide / Math.max(width, height));
+  const [w, h] = [width, height].map((side) => Math.max(1, Math.round(side * scale)));
+  return rotation % 180 !== 0 ? { width: h, height: w } : { width: w, height: h };
+}
+
 // Desenha a imagem recortada (quad), reduzida (maxSide) e girada (0/90/180/270) num canvas novo, ainda sem filtro.
 function drawPage(source, width, height, { rotation = 0, filter = 'original', maxSide = Infinity, quad = null }) {
   let cropped = null;

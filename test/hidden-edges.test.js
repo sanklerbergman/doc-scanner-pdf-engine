@@ -1,59 +1,17 @@
-// Imagens que uma edição cobre em foto e Word (#81), repetidas, sobrepostas, de vários tamanhos e com tarja, do arquivo
-// aberto ao PDF pronto.
+// Imagens que uma edição cobre em foto e Word (#81), repetidas, sobrepostas e de vários tamanhos, do arquivo aberto ao PDF
+// pronto. Com tarja e com assinatura: hidden-edges-bars.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { app, deps, open, said, generate, contents, allPages, opaque, ink, words, box, turned, drawn, nextOrder, recognized, OPEN } from './helpers/cover-flow.js';
-import * as media from '../web/js/edit-media.js';
+import { app, deps, open, said, generate, contents, allPages, opaque, ink, words, box, drawn, nextOrder, recognized, OPEN } from './helpers/cover-flow.js';
 import { paintEdits } from '../web/js/edits.js';
 import { openPdf, PdfStream } from '../web/js/pdf-reader.js';
-import { inflateWhole } from '../web/js/pdf-usage.js';
-import { openJpeg } from './helpers/app.js';
 import { makeCanvas, jpegOf, reduction } from './helpers/canvas.js';
-import { makeDocx, p, drawing } from './helpers/docx.js';
-import { FINE, faded, loops, reading, signedImage, written } from './helpers/signature.js';
+import { makeRawPdf } from './helpers/pdf.js';
+import * as media from '../web/js/edit-media.js';
+import { AROUND, picture, photoFile, wordFile, cornerPhoto, FILES, on, biggest, at, near, plate, dense } from './helpers/hidden-scenes.js';
 
 const { flateImage, imageRecord, storeImage } = media;
-const AROUND = [120, 160, 215];
-const SHEET = '<w:sectPr><w:pgSz w:w="6000" w:h="8000"/><w:pgMar w:top="1640" w:bottom="400" w:left="800" w:right="400" w:header="0" w:footer="0"/></w:sectPr>';
-const SIZE = [160, 120]; // a imagem na página do Word, em pontos
-
-/** Uma imagem com a cor que color devolve em cada ponto dela, de 0 a 1. */
-function picture(width, height, color) {
-  const canvas = makeCanvas(width, height);
-  for (let y = 0, q = 0; y < height; y++) for (let x = 0; x < width; x++, q += 4) canvas.data.set([...color((x + 0.5) / width, (y + 0.5) / height), 255], q);
-  return canvas;
-}
-const photoFile = (canvas) => new File([jpegOf(canvas)], 'foto.jpg', { type: 'image/jpeg' });
-const wordFile = (canvas, { size = SIZE, copies = 1 } = {}) => new File([makeDocx({
-  body: `${Array(copies).fill(`<w:p><w:pPr><w:pageBreakBefore/></w:pPr>${drawing('rIdFoto', ...size)}</w:p>${p(OPEN)}`).join('')}${SHEET}`,
-  rels: [['rIdFoto', 'image', 'media/foto.jpg']], extra: { 'word/media/foto.jpg': jpegOf(canvas) },
-})], 'foto.docx');
-/** Uma foto com a imagem num canto, a 40 e 82 pontos, de 160x120. */
-const cornerPhoto = (canvas) => {
-  const fine = canvas.width / 160;
-  const whole = picture(300 * fine, 400 * fine, () => AROUND);
-  whole.getContext('2d').drawImage(canvas, 40 * fine, 82 * fine, canvas.width, canvas.height);
-  return photoFile(whole);
-};
-const FILES = { photo: photoFile, word: wordFile };
-/** Uma caixa na imagem, de 0 a 1, em pontos da página. */
-const on = (page, [x0, y0, x1, y1]) => {
-  const item = page.layout?.items.find((each) => each.type === 'image') ?? { x: 0, y: 0, w: 300, h: 400 };
-  return [item.x + x0 * item.w, item.y + y0 * item.h, item.x + x1 * item.w, item.y + y1 * item.h];
-};
-const biggest = ({ pictures }) => [...pictures].sort((a, b) => b.width * b.height - a.width * a.height)[0];
-const at = ({ width, height, data }, u, v) => [...data.subarray((Math.floor(v * height) * width + Math.floor(u * width)) * 4).slice(0, 3)];
-const near = (a, b, slack = 3) => a.every((v, c) => Math.abs(v - b[c]) <= slack);
 let made = 0;
-/** Uma imagem lisa, com a opacidade dada. */
-async function plate(alpha, where, color = [34, 85, 170]) {
-  const canvas = makeCanvas(40, 40);
-  for (let q = 0; q < canvas.data.length; q += 4) canvas.data.set([...color, Math.round(alpha * 255)], q);
-  const id = `lisa-${++made}`;
-  storeImage(id, { ...await flateImage(canvas.data, 40, 40), picture: canvas });
-  return { type: 'image', ...box(...where), image: id, order: nextOrder() };
-}
-const dense = ([x0, y0, x1, y1], unit) => ink(Array.from({ length: Math.ceil((y1 - y0) / 2) + 1 }, (_, i) => [[x0, y0 + i * 2], [x1, y0 + i * 2]]), 4 * unit);
 
 // ---------- O que a edição cobre e o que ela não toca ----------
 /** De cada ponto da imagem, medido à parte e mais fino que o app: 1, não se vê; 2, nenhuma das edições encosta nele. */
@@ -235,26 +193,89 @@ for (const [w, h] of [[1, 1], [2, 1], [1, 60]]) {
   });
 }
 for (const [name, grain] of [['1 pixel', 1], ['12 pixels', 12]]) {
-  test(`Word: QR de ${name} por módulo com uma rubrica: fora dela, nenhum módulo muda de cor`, async () => {
+  test(`Word: QR de ${name} por módulo com uma rubrica: nos pontos que ela não toca, nada muda`, async () => {
     const side = 29;
     const module = (u, v) => ((Math.floor(u * side) * 7 + Math.floor(v * side) * 13 + Math.floor(u * side) * Math.floor(v * side)) % 5 < 2 ? 0 : 255);
-    const page = await open('word', 1, wordFile(picture(side * grain, side * grain, (u, v) => Array(3).fill(module(u, v))), { size: [100, 100] }));
+    const source = picture(side * grain, side * grain, (u, v) => Array(3).fill(module(u, v)));
+    const page = await open('word', 1, wordFile(source, { size: [100, 100] }));
     const stroke = [[0.05, 0.2], [0.5, 0.9], [0.6, 0.1], [0.95, 0.85]].map(([u, v]) => on(page, [u, v, u, v]).slice(0, 2));
-    const edit = ink([stroke], 1.5);
-    await deps.saveEdits(page, [edit]);
+    await deps.saveEdits(page, [ink([stroke], 1.5)]);
     const image = biggest(await contents(await generate()));
-    const seen = veil(edit, page, 200, 200); // de meio em meio ponto, como a medida
+    // Todos os pontos da imagem que saiu. A página é medida em quadrados de meio ponto (covered.js), e o
+    // que a rubrica toca sai inteiro: por isso o traço com meio ponto a mais de cada lado.
+    const seen = veil(ink([stroke], 1.5 + 2 * 0.5), page, image.width, image.height);
     let [wrong, outside] = [0, 0];
-    for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) {
-      if (seen[y * 200 + x] !== 2) continue;
-      const [u, v] = [(x + 0.5) / 200, (y + 0.5) / 200];
+    for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+      if (seen[y * image.width + x] !== 2) continue; // a rubrica toca neste
       outside++;
-      if (Math.abs(at(image, u, v)[0] - module(u, v)) > 40) wrong++;
+      if (Math.abs(image.data[(y * image.width + x) * 4] - module((x + 0.5) / image.width, (y + 0.5) / image.height)) > 40) wrong++;
     }
-    assert.ok(outside > 34000);
+    assert.ok(outside > image.width * image.height * 0.85);
     assert.equal(wrong, 0);
   });
 }
+
+// ---------- Logotipo pequeno esticado, com texto encostado ----------
+// A margem se mede na imagem, então na página ela é grande: fora da imagem, nada pode mudar.
+const logo = () => picture(40, 30, (u, v) => (Math.abs(u - 0.5) < 0.2 && Math.abs(v - 0.5) < 0.2 ? [30, 60, 160] : [240, 240, 236]));
+/** Os pontos fora das caixas (de 0 a 1 na página) que mudam de uma imagem da página para a outra. */
+function changed(one, other, boxes) {
+  assert.deepEqual([one.width, one.height], [other.width, other.height]);
+  let n = 0;
+  for (let y = 0, q = 0; y < one.height; y++) for (let x = 0; x < one.width; x++, q += 4) {
+    const [u, v] = [(x + 0.5) / one.width, (y + 0.5) / one.height];
+    const slack = 1.5 / one.width;
+    if (boxes.some((b) => u > b.x0 - slack && u < b.x1 + slack && v > b.y0 - slack && v < b.y1 + slack)) continue;
+    if ([0, 1, 2].some((c) => Math.abs(one.data[q + c] - other.data[q + c]) > 40)) n++;
+  }
+  return n;
+}
+test('Word: tarja num logotipo pequeno esticado: o texto encostado nele continua inteiro', async () => {
+  const pages = [];
+  for (const [u0, v0, u1, v1] of [[0, 0, 0, 0], [0.3, 0.75, 0.7, 0.98], [0.02, 0.05, 0.3, 0.3]]) {
+    const page = await open('word', 1, wordFile(logo()));
+    const where = box(...on(page, [0, 0, 1, 1]));
+    if (u1) await deps.saveRedactions(page, [{ ...box(...on(page, [u0, v0, u1, v1])), color: 'black' }]);
+    const bytes = await generate();
+    assert.ok((await contents(bytes)).has(OPEN), 'o texto do Word');
+    pages.push({ view: await drawn(bytes), where });
+  }
+  for (const { view, where } of pages.slice(1)) assert.equal(changed(view, pages[0].view, [where]), 0);
+});
+test('página de PDF: tarja num logotipo pequeno esticado: o texto encostado nele continua inteiro', async () => {
+  const file = () => new File([makeRawPdf({
+    1: '<< /Type /Catalog /Pages 2 0 R >>', 2: '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    3: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 5 0 R /Resources << /Font << /F 9 0 R >> /XObject << /I 6 0 R >> >> >>',
+    5: { data: 'q 160 0 0 120 40 200 cm /I Do Q BT 0 g /F 12 Tf 40 190 Td (Texto encostado 4038) Tj 162 80 Td (Ao lado) Tj ET' },
+    6: { dict: '/Type /XObject /Subtype /Image /Width 40 /Height 30 /ColorSpace /DeviceRGB /BitsPerComponent 8', data: Uint8Array.from(logo().data.filter((_, i) => i % 4 < 3)) },
+    9: '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+  }).bytes], 'logo.pdf', { type: 'application/pdf' });
+  const [image, corner] = [box(40, 80, 200, 200), box(5, 380, 15, 390)];
+  const views = [];
+  for (const rect of [corner, box(80, 170, 150, 198), box(150, 90, 198, 130)]) {
+    const page = await open('pdf', 1, file());
+    await deps.saveRedactions(page, [{ ...rect, color: 'black' }]);
+    views.push(biggest(await contents(await generate({ '#quality': 'high' }))));
+  }
+  for (const view of views.slice(1)) assert.equal(changed(view, views[0], [image, corner]), 0);
+});
+test('Word: tarja numa imagem posta pequena e esticada: o texto encostado nela continua inteiro', async () => {
+  const picture = logo();
+  const pages = [];
+  for (const covered of [false, true]) {
+    const page = await open('word');
+    storeImage('logo-posto', { kind: 'jpeg', width: 40, height: 30, data: jpegOf(picture), picture });
+    const line = page.layout.items.filter((item) => item.type === 'text').at(-1);
+    const top = line.y / page.layout.height + 0.02; // logo abaixo da última linha
+    const where = { x0: 0.1, y0: top, x1: 0.7, y1: Math.min(0.98, top + 0.3) };
+    await deps.saveEdits(page, [{ type: 'image', ...where, image: 'logo-posto', order: nextOrder() }]);
+    if (covered) await deps.saveRedactions(page, [{ x0: 0.25, y0: top + 0.005, x1: 0.5, y1: top + 0.05, color: 'black', order: nextOrder() }]);
+    const bytes = await generate();
+    assert.ok((await contents(bytes)).has(OPEN), 'o texto do Word');
+    pages.push({ view: await drawn(bytes), where });
+  }
+  assert.equal(changed(pages[1].view, pages[0].view, [pages[1].where]), 0);
+});
 
 // ---------- Edição translúcida sem ponto à vista na imagem ----------
 const twoTones = (a, b) => picture(320, 240, (u) => (u < 0.5 ? a : b));
@@ -366,159 +387,3 @@ for (const [kind, densities, fine, places] of [['word', [5, 8, 12], 10, [10, 10.
     });
   }
 }
-
-// ---------- Tarja e edição na mesma imagem ----------
-const BAR = [30, 30, 130, 60]; // a tarja, em pontos na imagem
-/** Os pontos de todas as imagens do arquivo. */
-async function pixelsIn(bytes) {
-  const doc = await openPdf(bytes);
-  const images = [...doc.entries.keys()].map((num) => doc.object(num)).filter((each) => each instanceof PdfStream && each.dict.get('Subtype')?.value === 'Image');
-  return Promise.all(images.map(async (each) => (each.dict.get('Filter')?.value === 'DCTDecode' ? (await openJpeg(each.data)).data : inflateWhole(each.data, 1e8))));
-}
-/** Uma imagem de 160x120 pontos com listras na área da tarja, em duas versões. */
-const striped = (version, off) => picture(960, 720, (u, v) => {
-  const [x, y] = [u * 160 - off, v * 120 - off];
-  const inside = x > BAR[0] + 0.2 && x < BAR[2] - 0.2 && y > BAR[1] + 0.2 && y < BAR[3] - 0.2;
-  return inside ? Array(3).fill((Math.floor(x / 2) + version) % 2 ? 0 : 255) : AROUND;
-});
-const BARRED = {
-  'imagem do Word': ['word', (canvas) => wordFile(canvas)],
-  'imagem do Editar no Word': ['word'],
-  'imagem do Editar na foto': ['photo'],
-  foto: ['photo', (canvas) => cornerPhoto(canvas)],
-};
-for (const [scene, [kind, fileOf]] of Object.entries(BARRED)) {
-  for (const [name, alpha] of [['opaca', 1], ['translúcida', 0.7]]) {
-    for (const [gap, off, turns] of [[0, 0, 0], [0, 0.24, 0], [-6, 0, 0], ...(kind === 'word' ? [[0, 0, 90], [0, 0.24, 90]] : [])]) {
-      test(`${scene}, edição ${name} e tarja, caso ${gap} e ${off}, giro ${turns}: o que está sob a tarja não muda nada no arquivo`, async () => {
-        const turn = (each) => (turns ? turned(each) : each);
-        const sent = [];
-        for (const version of [0, 1]) {
-          const canvas = striped(version, off);
-          const page = await open(kind, 1, ...(fileOf ? [fileOf(canvas)] : []));
-          page.quad = null;
-          page.rotation = turns;
-          const [x, y] = [40 + off, 82 + off];
-          const edits = [];
-          if (!fileOf) {
-            const id = `listras-${++made}`;
-            storeImage(id, { kind: 'jpeg', width: 960, height: 720, data: jpegOf(canvas), picture: canvas });
-            edits.push(turn({ type: 'image', ...box(40, 82, 200, 202), image: id, turn: turns, order: nextOrder() }));
-          }
-          edits.push(turn(await plate(alpha, [x + BAR[0], y + BAR[3] + gap, x + BAR[2], y + BAR[3] + 25])));
-          page.redactions = [turn({ ...box(x + BAR[0], y + BAR[1], x + BAR[2], y + BAR[3]), order: nextOrder() })];
-          await deps.saveEdits(page, edits);
-          sent.push(await pixelsIn(await generate({ '#margin': 'none', '#quality': 'high' })));
-          assert.match(said(), /Tarja justa demais/);
-        }
-        assert.equal(sent[0].length, sent[1].length);
-        let different = 0;
-        sent[0].forEach((one, i) => {
-          assert.equal(one.length, sent[1][i].length);
-          one.forEach((v, q) => { if (v !== sent[1][i][q]) different++; });
-        });
-        assert.equal(different, 0);
-      });
-    }
-  }
-}
-
-// ---------- Tarja (#85) ----------
-const lowText = (version) => new File([makeDocx({ body: `${p(['SEGREDO77', 'PALAVRA18'][version], { rPr: '<w:color w:val="DC0000"/><w:sz w:val="40"/>' })}${SHEET}` })], 'texto.docx');
-const PLACES = {
-  'texto do Word': ['word', (version) => lowText(version), [34, 78.3, 190.3, 112.3]],
-  'imagem do Word': ['word', (version) => wordFile(striped(version, 0.3)), [70.3, 112.3, 170.3, 142.3]],
-  foto: ['photo', (version) => BARRED.foto[1](striped(version, 0.3)), [70.3, 112.3, 170.3, 142.3]],
-};
-for (const [place, [kind, fileOf, where]] of Object.entries(PLACES)) {
-  for (const color of ['black', 'white']) for (const turns of kind === 'word' ? [0, 90] : [0]) for (const edited of [false, true]) {
-    test(`${place}, tarja ${color === 'black' ? 'preta' : 'branca'} em meio ponto, giro ${turns}, ${edited ? 'com' : 'sem'} edição: a página é a mesma`, async () => {
-      const turn = (each) => (turns ? turned(each) : each);
-      const sent = [];
-      for (const version of [0, 1]) {
-        const page = await open(kind, 1, fileOf(version));
-        page.quad = null;
-        page.rotation = turns;
-        page.redactions = [turn({ ...box(...where), color, order: nextOrder() })];
-        if (edited) { // outra tarja, uma imagem e a edição que cobre a palavra dela
-          const canvas = striped(version, 0.3);
-          Object.assign(canvas.getContext('2d'), { fillStyle: '#dc0000', font: '90px Helvetica' });
-          canvas.getContext('2d').fillText('SEGREDO', 200, 600);
-          const id = `borda-${++made}`;
-          storeImage(id, { kind: 'jpeg', width: 960, height: 720, data: jpegOf(canvas), picture: canvas });
-          const low = turn({ type: 'image', ...box(40, 220, 200, 340), image: id, turn: turns, order: nextOrder() });
-          const bar = turn({ ...box(70.3, 250.3, 170.3, 280.3), color, order: nextOrder() });
-          page.redactions.push(bar);
-          await deps.saveEdits(page, [low, turn(await plate(1, [60, 300, 190, 330]))]);
-        }
-        const bytes = await generate({ '#margin': 'none', '#quality': 'high' });
-        assert.match(said(), place === 'texto do Word' && !edited ? /Tarjas conferidas/ : /Tarja justa demais/);
-        sent.push((await drawn(bytes)).data);
-      }
-      let different = 0;
-      sent[0].forEach((v, q) => { if (v !== sent[1][q]) different++; });
-      assert.equal(sent[0].length, sent[1].length);
-      assert.equal(different, 0);
-    });
-  }
-}
-
-// ---------- Assinatura sobre texto ----------
-const SIGNED = {
-  PNG: signedImage,
-  desenho: async (gap, item) => ink([loops(gap).map(([x, y]) => [item.x + x, item.y + y])], 1.2),
-};
-// Quanto da tinta à vista pode mudar, em %, com cada distância entre os traços.
-for (const [tool, limits] of [['PNG', { 12: 0.4, 6: 1.4, 4: 2.6, 3: 4.9 }], ['desenho', { 12: 0.7, 6: 1.8, 4: 3.4, 3: 5.6 }]]) {
-  for (const [gap, limit] of Object.entries(limits)) {
-    test(`Word: assinatura em ${tool} sobre letra de 10 pontos, ${gap} pontos entre os traços: o texto à vista continua lá`, async () => {
-      const source = written();
-      const page = await open('word', 1, wordFile(source, { size: [200, 100] }));
-      const item = page.layout.items.find((each) => each.type === 'image');
-      const edit = await SIGNED[tool](Number(gap), item);
-      await deps.saveEdits(page, [edit]);
-      const sent = biggest(await contents(await generate()));
-      assert.equal(sent.width, source.width);
-      const [white, black] = [255, 0].map((tone) => {
-        const canvas = picture(sent.width, sent.height, () => [tone, tone, tone]);
-        paintEdits(canvas.getContext('2d'), [edit], page.layout, { x: -item.x * FINE, y: -item.y * FINE, width: page.layout.width * FINE, height: page.layout.height * FINE });
-        return canvas.data;
-      });
-      const clear = Uint8Array.from({ length: sent.width * sent.height }, (_, p) => (white[p * 4] - black[p * 4] === 255 ? 1 : 0));
-      const { all, share } = faded(source, sent, clear);
-      assert.ok(all > 10000 && Math.round(share * 10) / 10 <= limit, `${share.toFixed(2)}%`);
-      if (gap < 4) return;
-      const before = reading(source, clear);
-      assert.ok(before.length > 25, `${before.length} letras`);
-      assert.equal(reading(sent, clear), before);
-    });
-  }
-}
-
-// ---------- Preparação que falha ----------
-test('Word: se a preparação falha, as imagens já preparadas saem da memória', async (context) => {
-  const page = await open('word');
-  const [create, random] = [document.createElement, Math.random];
-  context.after(() => { document.createElement = create; Math.random = random; });
-  const edits = [];
-  for (const x of [40, 160]) {
-    const id = `par-${++made}`;
-    const canvas = picture(200, 200, () => AROUND);
-    storeImage(id, { kind: 'jpeg', width: 200, height: 200, data: jpegOf(canvas), picture: canvas });
-    edits.push({ type: 'image', ...box(x, 200, x + 100, 300), image: id, order: nextOrder() }, await plate(1, [x + 60, 196, x + 110, 304]));
-  }
-  await deps.saveEdits(page, edits);
-  const ids = [];
-  const alive = () => ids.filter((id) => imageRecord(id));
-  Math.random = () => { const value = random(); ids.push(`hidden-${value.toString(36).slice(2)}`); return value; };
-  let ready = [];
-  document.createElement = (tag, ...rest) => {
-    const element = create.call(document, tag, ...rest);
-    const { toBlob } = element;
-    if (tag === 'canvas') element.toBlob = (done, ...how) => { if (!alive().length) toBlob.call(element, done, ...how); else { ready = alive(); done(null); } };
-    return element;
-  };
-  await assert.rejects(generate());
-  assert.equal(ready.length, 1, 'a primeira estava pronta');
-  assert.deepEqual(alive(), []);
-});

@@ -27,6 +27,9 @@ const encoder = new TextEncoder();
  * @property {Uint8Array} [mask] a transparência (/SMask), em cinza, comprimida como as cores
  * @property {CanvasImageSource} [picture] a imagem para a prévia, reduzida (canvas)
  * @property {Blob} [file] cópia do arquivo escolhido, quando data não tem os mesmos pixels que ele (image-source.js)
+ * @property {{width: number, height: number}} [own] o tamanho do arquivo escolhido
+ * @property {(ctx: CanvasRenderingContext2D) => object} [clean] ainda falta tirar dos pixels o que está escondido (cleanImages, em
+ *   page-cover.js): só serve para a prévia
  * @property {boolean} [lossy] file é JPEG: se o aparelho não o desenha inteiro, serve a imagem guardada
  */
 
@@ -334,6 +337,7 @@ registerEditType('image', {
     ctx.fillRect(0, 0, w, h);
   },
   pdf(edit, { w, h }, res) {
+    if (IMAGES.get(edit.image)?.clean) throw new Error('A parte escondida da imagem não foi apagada antes de montar o PDF');
     return `${pdfNumber(w)} 0 0 ${pdfNumber(-h)} 0 ${pdfNumber(h)} cm ${imageResource(edit.image, res)} Do`;
   },
   // Imagem inteira sob uma tarja sai; a que a tarja pega só em parte vai na versão com essa parte apagada dos pixels,
