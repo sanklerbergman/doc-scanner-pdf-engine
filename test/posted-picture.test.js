@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { imageRecord } from '../web/js/edit-media.js';
-import { prepareImage } from '../web/js/edit-image.js';
 import { allPages, app, box, contents, deps, generate, ink, nextOrder, opaque, open, until, words } from './helpers/cover-flow.js';
 import { jpegOf, makeCanvas } from './helpers/canvas.js';
 
@@ -23,6 +22,7 @@ function bands(first = 0, width = 400, height = 100) {
 /** Uma página de Word com a imagem do arquivo posta e uma edição sobre parte dela: a imagem no PDF pronto. */
 async function post(file, before = () => {}) {
   const page = await open('word'); // a lista limpa tira as imagens da memória
+  const { prepareImage } = await import('../web/js/edit-image.js');
   const { id, width } = await prepareImage(file);
   await deps.saveEdits(page, [{ type: 'image', ...box(40, 180, 240, 230), image: id, order: nextOrder() }, opaque(100, 190, 130, 220)]);
   await before(imageRecord(id), width);
@@ -80,6 +80,7 @@ test('imagem posta que o aparelho não desenha no tamanho original: a JPEG sai d
 
 test('resumo do OCR: a página de PDF que segue copiada não conta como a que sai como imagem', async () => {
   const page = await open('pdf');
+  const { prepareImage } = await import('../web/js/edit-image.js');
   const { id } = await prepareImage(new Blob([bands()], { type: 'image/jpeg' }));
   await deps.saveEdits(page, [{ type: 'image', ...box(40, 180, 240, 230), image: id, order: nextOrder() }, ink([[[80, 200], [220, 205]]], 1)]);
   const summary = () => app.find('#more-ocr-state').textContent;

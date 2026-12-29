@@ -68,12 +68,19 @@ export async function startApp({ swap = {} } = {}) {
     MutationObserver: class { observe() {} disconnect() {} }, HTMLElement: class {}, Node: class {},
   };
   for (const [name, value] of Object.entries(globals)) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  globalThis.testSwap = swap;
+  // O "JPEG" rápido dos testes (canvas.js) não é um JPEG de verdade: só ele passa direto por cleanJpeg; o resto limpa de verdade.
+  const isFakeJpeg = (bytes) => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff && bytes[3] === 0xc0
+    && bytes.length === 21 + ((bytes[7] << 8) | bytes[8]) * ((bytes[9] << 8) | bytes[10]) * 3;
+  const swaps = {
+    'jpeg-clean.js': (real) => ({ cleanJpeg: (bytes) => (isFakeJpeg(bytes) ? bytes : real.cleanJpeg(bytes)) }),
+    ...swap,
+  };
+  globalThis.testSwap = swaps;
   registerHooks({
     resolve(specifier, context, next) {
       const found = next(specifier, context);
       const name = found.url.split('/').at(-1);
-      return Object.hasOwn(swap, name) && !context.parentURL?.startsWith('data:') ? { url: wrapped(found.url, name), shortCircuit: true } : found;
+      return Object.hasOwn(swaps, name) && !context.parentURL?.startsWith('data:') ? { url: wrapped(found.url, name), shortCircuit: true } : found;
     },
   });
   // Abre o "JPEG" dos testes (canvas.js) e o JPEG de verdade (jpeg.js), que o navegador vira pelo EXIF. Também copia um

@@ -9,6 +9,7 @@
 // O codificador de JPEG vem de fora (no app, um canvas; nos testes, um falso): este módulo roda no Node.
 import { PdfDict, PdfName, PdfRef, PdfStream, unpredict } from './pdf-reader.js';
 import { usedStreams, current } from './pdf-usage.js';
+import { cleanJpeg } from './jpeg-clean.js';
 import { readJpegInfo } from './pdf.js';
 import { inflate } from './inflate.js';
 
@@ -171,12 +172,14 @@ async function recodeImage(doc, stream, filters, params, encode) {
 
   const result = await encode(input);
   if (!result || result.data.length > data.length * MIN_GAIN) return null;
+  // JPEG gravado pelo navegador passa pela limpeza de metadados (#101).
+  const clean = cleanJpeg(result.data);
   const next = new PdfDict(dict);
   for (const key of ['Filter', 'DecodeParms', 'DL', 'Length']) next.delete(key);
   next.set('Width', result.width);
   next.set('Height', result.height);
-  next.set('ColorSpace', new PdfName(readJpegInfo(result.data).components === 1 ? 'DeviceGray' : 'DeviceRGB'));
+  next.set('ColorSpace', new PdfName(readJpegInfo(clean).components === 1 ? 'DeviceGray' : 'DeviceRGB'));
   next.set('BitsPerComponent', 8);
   next.set('Filter', new PdfName('DCTDecode'));
-  return new PdfStream(next, result.data);
+  return new PdfStream(next, clean);
 }

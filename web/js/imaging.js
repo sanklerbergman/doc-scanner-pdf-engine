@@ -2,6 +2,7 @@
 // Redesenhar a foto num canvas também descarta os metadados EXIF (GPS, modelo do celular etc.).
 import { applyFilter } from './filters.js';
 import { detectDocument, quadSize, warpPixels } from './geometry.js';
+import { cleanJpeg } from './jpeg-clean.js';
 import { paintRedactions } from './redact.js';
 import { t } from './i18n.js';
 
@@ -248,8 +249,11 @@ function filterInWorker(imageData, filter) {
   });
 }
 
-export function canvasToBlob(canvas, type, quality) {
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Falha ao codificar a imagem'))), type, quality);
+// JPEG gravado pelo navegador passa pela limpeza de metadados (#101).
+export async function canvasToBlob(canvas, type, quality) {
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('Falha ao codificar a imagem'))), type, quality);
   });
+  if (type?.toLowerCase() !== 'image/jpeg') return blob;
+  return new Blob([cleanJpeg(new Uint8Array(await blob.arrayBuffer()))], { type });
 }

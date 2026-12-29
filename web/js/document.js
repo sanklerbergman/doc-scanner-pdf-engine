@@ -211,7 +211,7 @@ async function drawJpeg(bitmap, { quality, preview = false, ...options }) {
   try {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
     if (!blob) throw new Error('falha ao converter');
-    return { jpeg: new Uint8Array(await blob.arrayBuffer()), bitmap: preview ? await createImageBitmap(canvas) : null, drawn: true, reduced, size };
+    return { jpeg: cleanJpeg(new Uint8Array(await blob.arrayBuffer())), bitmap: preview ? await createImageBitmap(canvas) : null, drawn: true, reduced, size };
   } finally {
     canvas.width = canvas.height = 0;
   }

@@ -3,10 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { imageRecord, rubricFromStrokes, storeImage } from '../web/js/edit-media.js';
-import { prepareImage } from '../web/js/edit-image.js';
 import { inkFromStrokes } from '../web/js/edit-shapes.js';
 import { rotateEdits } from '../web/js/edits.js';
-import { cleanImages, imageUnit, ownSize, textLeft } from '../web/js/page-cover.js';
 import * as clean from '../web/js/page-clean.js';
 import { grownRect } from '../web/js/clear-area.js';
 import { blankPage, jpegOf, makeCanvas } from './helpers/canvas.js';
@@ -95,6 +93,7 @@ for (const [gap, grows] of [[0, true], [1, true], [2, true], [6, false]]) {
 
 // ---------- Tamanho da margem ----------
 test('imagem posta que só dá para limpar na cópia guardada: a margem é a da cópia', async () => {
+  const { cleanImages, imageUnit, ownSize } = await import('../web/js/page-cover.js');
   const { canvas } = paper(500, 375, '#c0d0e0');
   storeImage('copia', { kind: 'jpeg', width: 500, height: 375, data: jpegOf(canvas), picture: canvas, own: { width: 1500, height: 1125 }, file: new Blob([jpegOf(canvas)]), lossy: true });
   const edit = { type: 'image', x0: 0, y0: 0, x1: 1, y1: 1, image: 'copia', order: 1 };
@@ -228,7 +227,8 @@ test('Word de cabeça para baixo: o texto do Editar ao lado da tarja não conta 
   assert.ok((await contents(await generate())).has('19'));
 });
 
-test('de cabeça para baixo ou de pé, a conferência lê a linha no sentido dela', () => {
+test('de cabeça para baixo ou de pé, a conferência lê a linha no sentido dela', async () => {
+  const { textLeft } = await import('../web/js/page-cover.js');
   const page = { width: 300, height: 400 };
   const built = { fused: true, ...page, box: { x: 0, y: 0, w: 300, h: 400 } };
   const edits = rotateEdits(rotateEdits([words('19', 14, 50, 82), words('91', 14, 72, 82)], 90), 90);
@@ -242,7 +242,8 @@ test('de cabeça para baixo ou de pé, a conferência lê a linha no sentido del
   assert.equal(left('19 91', {}), 1, 'de pé, fora de ordem');
 });
 
-test('a conferência só aceita o trecho feito dos textos que estão nele, em ordem', () => {
+test('a conferência só aceita o trecho feito dos textos que estão nele, em ordem', async () => {
+  const { textLeft } = await import('../web/js/page-cover.js');
   const page = { width: 300, height: 400 };
   const cover = { share: () => 1 };
   const built = { fused: true, ...page, box: { x: 0, y: 0, w: 300, h: 400 } };
@@ -333,6 +334,7 @@ for (const [name, [light, dark, expected]] of Object.entries(NOTED)) {
 
 // Ao lado da tarja, embaixo de onde ela cresce: uma imagem posta ou um desenho.
 async function posted(color, clear = false, text = '40387198') {
+  const { prepareImage } = await import('../web/js/edit-image.js');
   const { canvas, ctx } = paper(400, 100, '#ffffff');
   if (clear) canvas.data.fill(0);
   if (color) { ctx.fillStyle = color; ctx.font = '80px Helvetica'; ctx.fillText(text, 38, 80); }

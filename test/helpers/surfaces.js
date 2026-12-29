@@ -3,7 +3,6 @@
 import { before } from 'node:test';
 import assert from 'node:assert/strict';
 import { inkFromStrokes } from '../../web/js/edit-shapes.js';
-import { prepareImage } from '../../web/js/edit-image.js';
 import { Canvas, makeCanvas, jpegOf } from './canvas.js';
 import { decodePng, makePng } from './browser.js';
 import { decodeJpeg, encodeJpeg } from './jpeg.js';
@@ -123,6 +122,7 @@ export const SURFACES = {
   'imagem do Word': async (canvas) => ({ page: await open('word', 1, word(canvas)) }),
   'imagem posta': async (canvas) => {
     const page = await open('word');
+    const { prepareImage } = await import('../../web/js/edit-image.js');
     const { id } = await prepareImage(new File([makePng(canvas)], 'i.png', { type: 'image/png' }));
     await deps.saveEdits(page, [{ type: 'image', ...box(0, TOP, 300, TOP + 100), image: id, order: nextOrder() }]);
     return { page };
