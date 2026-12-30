@@ -32,17 +32,19 @@ before(async () => {
 after(stopRenderer);
 
 const [PW, PH] = [310, 438];
-let sheet = null;
-function drawnSheet() {
-  if (sheet) return sheet;
-  const { canvas, ctx } = blankPage({ width: PW, height: PH }, 1);
+const sheets = new Map();
+function drawnSheet(width = PW, height = PH) {
+  const key = `${width} ${height}`;
+  if (sheets.has(key)) return sheets.get(key);
+  const { canvas, ctx } = blankPage({ width, height }, 1);
   ctx.fillStyle = '#141418';
   ctx.font = '8px Helvetica';
   for (let y = 30; y < 425; y += 20) ctx.fillText('Linha de texto da folha de teste numero 1234', 20, y);
-  return (sheet = canvas);
+  sheets.set(key, canvas);
+  return canvas;
 }
 const FILES = {
-  foto: () => new File([jpegOf(drawnSheet())], 'folha.jpg', { type: 'image/jpeg' }),
+  foto: (photo = []) => new File([jpegOf(drawnSheet(...photo))], 'folha.jpg', { type: 'image/jpeg' }),
   'página de PDF digitalizado': () => {
     const { data } = drawnSheet();
     const gray = Buffer.alloc(PW * PH);
@@ -92,17 +94,17 @@ function line(text, x, base, letter, size = letter) {
 const touches = (a, b) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
 
 /** Abre a folha e põe as tarjas. bars em pixels da imagem: [x0, y0, x1, y1]. */
-async function open({ kind = 'foto', rotation = 0, margin = 'none', size = 'a4', angle, lines, bars, pages = 1, everywhere = false, output = 'single' }) {
+async function open({ kind = 'foto', rotation = 0, margin = 'none', size = 'a4', angle, lines, bars, pages = 1, everywhere = false, output = 'single', photo }) {
   extra = [];
   if (deps.step(null, 1)) for (let i = 0; i < 2; i++) await app.find('#clear').fire('click');
   for (const [id, value] of Object.entries({ '#filter-all': 'original', '#page-size': size, '#margin': margin, '#quality': 'light', '#pdf-compress': 'none', '#output-mode': output })) app.find(id).value = value;
   app.find('#ocr').checked = true;
   app.find('#status').textContent = '';
   const input = app.find('#file-input');
-  input.files = Array.from({ length: pages }, FILES[kind]);
+  input.files = Array.from({ length: pages }, () => FILES[kind](photo));
   await input.fire('change');
   await until(() => /adicionada/.test(said()));
-  const [W, H] = pixels(rotation);
+  const [W, H] = photo ?? pixels(rotation);
   words = readTilted(lines, angle, [W, H]);
   const list = [];
   for (let next; list.length < pages && (next = deps.step(list.at(-1) ?? null, 1));) list.push(next.page);
@@ -165,6 +167,7 @@ const SCENES = {
   },
 };
 
+const squeeze = (text) => text.replace(/\s+/g, ''); // o PDF.js nem sempre separa as palavras com espaço
 const equal = (a, b) => assert.deepEqual([...a].sort(), [...b].sort());
 // As palavras que ficam: todas, menos as que a tarja toca e as de `out`, uma vez cada.
 function left(covered, out = []) {
@@ -178,6 +181,7 @@ for (const [name, { out, ...scene }] of Object.entries(SCENES)) {
     const texts = await generate();
     assert.equal(texts.length, scene.pages ?? 1, said());
     for (const list of written) equal(list, left(covered(), out));
+    texts.forEach((text, i) => assert.equal(squeeze(text), written[i].join(''), 'o texto lido do PDF'));
   });
 }
 
@@ -212,11 +216,16 @@ const tiltedScene = (rotation, angle) => {
 function checkTexts(texts, covered, count, where) {
   assert.equal(texts.length, count, `${where}: ${said()}`);
   texts.forEach((text, i) => {
-    const found = text.split(' ');
-    for (const number of numbers) assert.ok(!found.includes(number), `${where}: ${number} no texto`);
+    for (const number of numbers) assert.ok(!squeeze(text).includes(number), `${where}: ${number} no texto`);
+    assert.equal(squeeze(text), written[i].join(''), `${where}: o texto lido do PDF`);
     const free = left(covered(i));
     assert.ok(written[i].length > 0.8 * free.length, `${where}: ${written[i].length} de ${free.length} palavras`);
-    for (const word of written[i]) assert.ok(free.includes(word), `${where}: ${word}`);
+    // Cada palavra, na quantidade em que ela aparece fora da tarja.
+    for (const word of written[i]) {
+      const at = free.indexOf(word);
+      assert.ok(at >= 0, `${where}: ${word} a mais`);
+      free.splice(at, 1);
+    }
   });
 }
 
@@ -243,6 +252,69 @@ for (const kind of Object.keys(FILES)) {
     assert.match(said(), /A conferência achou texto sob uma tarja na página 1: o PDF não foi gerado/);
   });
 }
+
+// A folha do tamanho da foto, sem margem: uma medida dela não é exata em duas casas, e o PDF leva a arredondada.
+const EDGES = {
+  'de cima': { photo: [1000, 1414], word: ['contrato', 800, 900, 14], bar: [600, 0, 1000, 60], page: { width: 595.28, height: (595.28 * 1414) / 1000 } },
+  'da direita': { photo: [1414, 1000], word: ['contrato', 1395, 1410, 900], bar: [1300, 700, 1414, 1000], page: { width: (595.28 * 1414) / 1000, height: 595.28 } },
+};
+for (const [edge, { photo, word, bar, page }] of Object.entries(EDGES)) {
+  const lines = [{ letter: 25, size: 25, words: [word] }, line('linha longe da tarja', 200, 500, 25)];
+  test(`foto inclinada, palavra presa à borda ${edge}, com tarja em cima: o PDF sai`, async () => {
+    await open({ size: 'fit', photo, angle: 0.08, lines, bars: [bar] });
+    const [text] = await generate();
+    assert.ok(text, said());
+    assert.match(squeeze(text), /linhalongedatarja$/);
+  });
+  test(`linha inclinada, palavra presa à borda ${edge}: o lugar dela é o que o PDF.js lê`, async () => {
+    const { pageTexts } = await import('../web/js/pdf-render.js');
+    const box = { x: 0, y: 0, w: page.width, h: page.height };
+    const ocr = readTilted(lines.slice(0, 1), 0.08, photo);
+    const [{ str, quad }] = (await pageTexts(buildPdf([{ ...page, jpeg: jpegOf(drawnSheet(30, 42)), box, ocr }]), [0])).get(0);
+    assert.equal(str, 'c'); // as outras letras começam fora da página
+    const [placed] = layerBoxes(ocr, box, page);
+    quad.forEach((p, k) => assert.ok(Math.hypot(p[0] - placed.quad[k][0], p[1] - placed.quad[k][1]) < 5e-4, `${p} ${placed.quad[k]}`));
+  });
+}
+
+test('linha inclinada: a palavra toda fora da página não muda o trecho das vizinhas', async () => {
+  const { pageTexts } = await import('../web/js/pdf-render.js');
+  const jpeg = jpegOf(blankPage({ width: 30, height: 42 }, 1).canvas);
+  const page = { width: 595.28, height: 841.89 };
+  // A imagem passa da página: a palavra do meio começa acima dela, e a última volta para dentro.
+  const box = { x: 0, y: 0, w: 595.28, h: 900 };
+  const [W, H] = [1240, Math.round((1240 * box.h) / box.w)];
+  // Larguras de letra iguais, com o espaço da própria fonte: só a altura separa as palavras.
+  const row = (list, size = 25) => {
+    let x = 600;
+    return list.map(([text, base, back = 0]) => {
+      const from = x - back;
+      const end = from + textWidth(text, 'Helvetica', 25);
+      x = end + textWidth(' ', 'Helvetica', 25);
+      return { letter: 25, size, text, at: [text, from, end, base] };
+    });
+  };
+  const apart = (list) => list.map(({ at, ...rest }) => ({ ...rest, words: [at] }));
+  const together = (list) => [{ letter: 25, size: 25, words: list.map(({ at }) => at) }];
+  const other = (list) => list.map((each) => (each.text === 'dois' ? { ...each, size: 30 } : each));
+  for (const [name, lines] of Object.entries({
+    fim: together(row([['um', 130], ['dois', 112]])),
+    meio: together(row([['um', 130], ['dois', 112], ['tres', 130, 52]])),
+    'vão pequeno': together(row([['um', 130], ['dois', 112], ['tres', 130, 57]])),
+    'vão pequeno, sem espaço antes': apart(row([['um', 130], ['dois', 112], ['tres', 130, 57]])),
+    'vão pequeno, um espaço antes': [...together(row([['um', 130], ['dois', 112]])), ...apart(row([['um', 130], ['dois', 112], ['tres', 130, 57]]).slice(2))],
+    'cada uma numa linha': apart(row([['um', 130], ['dois', 112], ['tres', 130, 52]])),
+    'outro tamanho': apart(other(row([['um', 130], ['dois', 112], ['tres', 130, 52]]))),
+  })) {
+    const words = readTilted(lines, 0.08, [W, H]);
+    const found = (await pageTexts(buildPdf([{ ...page, jpeg, box, ocr: words }]), [0])).get(0);
+    assert.ok(!found.some(({ str }) => str.includes('dois')), `${name}: fora da página`);
+    const boxes = layerBoxes(words, box, page).filter(({ str }) => str !== 'dois');
+    const places = [...new Set(boxes.map(({ quad }) => quad))];
+    assert.equal(places.length, found.length, `${name}: ${found.map(({ str }) => str).join('|')}`);
+    found.forEach(({ quad }, i) => quad.forEach((p, k) => assert.ok(Math.hypot(p[0] - places[i][k][0], p[1] - places[i][k][1]) < 5e-4, `${name}: ${i}`)));
+  }
+});
 
 test('folhas inclinadas variadas: o lugar das palavras é o que o PDF.js lê, e só sai a que a conferência acusaria', async () => {
   const { pageTexts } = await import('../web/js/pdf-render.js');

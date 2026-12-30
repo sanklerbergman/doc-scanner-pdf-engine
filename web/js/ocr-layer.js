@@ -99,15 +99,16 @@ export function ocrLayer(words, { box, rotate = 0, ...exact }, fontName) {
 const JOIN = { overlap: -0.2, touching: 0.03, tight: 0.102, wide: 0.6, drift: 0.25, gap: 1 };
 
 // Quanto a linha de base (`line`) varia da palavra anterior para a que começa em `start`, ao longo da linha, em tamanhos da
-// letra. Infinity: o vão entre as duas já as separa.
+// letra. Infinity: o vão entre as duas já as separa. before.spaces: os espaços escritos depois da anterior.
 function drift(before, start, line, size) {
   if (before?.size !== size) return Infinity;
   const gap = (start - before.end) / size;
-  if (gap < JOIN.overlap || gap > JOIN.wide || (before.space && gap > JOIN.touching && gap <= JOIN.tight)) return Infinity;
+  if (gap < JOIN.overlap || gap > JOIN.wide || (before.spaces === 1 && gap > JOIN.touching && gap <= JOIN.tight)) return Infinity;
   return Math.abs(line - before.line) / size;
 }
 
-// Até onde vai, em pontos, a parte da palavra torta que o PDF.js lê: ele pula as letras que começam fora da página.
+// Até onde vai, em pontos, a parte da palavra torta que o PDF.js lê: ele pula as letras que começam fora da página (page, com
+// as medidas como vão no arquivo).
 function insidePage(text, long, scale, { x, y, size, matrix: [a, b] }, page) {
   const out = (s) => x + a * s > page.width || y + b * s < 0 || y + b * s > page.height;
   if (!out(long)) return long;
@@ -130,13 +131,14 @@ function insidePage(text, long, scale, { x, y, size, matrix: [a, b] }, page) {
  */
 export function layerBoxes(words, at, page) {
   const area = { box: [at.x, at.y, at.x + at.w, at.y + at.h], rotate: 0, width: at.w, height: at.h };
+  const sheet = { width: Number(num(page.width)), height: Number(num(page.height)) }; // como no /MediaBox (pdf.js)
   // A palavra anterior: onde ela acaba, a linha de base dela e o começo do trecho (base na página reta, run na torta).
   let before = null;
   const boxes = words.map((word, i) => {
     const placed = place(words, i, area);
     const [size, x, y] = [placed.size, placed.x, placed.y].map(Number);
     const long = (textWidth(ocrText(word.text), OCR_FONT, size) * Number(placed.scale)) / 100;
-    const space = placed.text.endsWith(' ');
+    const spaces = placed.text.endsWith(' ') ? 1 : 0;
     if (word.angle) {
       // O PDF.js mede a distância até a linha de base dividida pela largura das letras (Tz) de cada palavra.
       const matrix = placed.matrix.split(' ').map(Number);
@@ -145,21 +147,28 @@ export function layerBoxes(words, at, page) {
       const unit = a * a + b * b; // perto de 1: a matriz vai arredondada
       const start = (a * x + b * y) / unit;
       const line = ((c * x + d * y) * 100) / (scale * unit);
+      const inside = insidePage(ocrText(word.text), long, scale, { x, y, size, matrix }, sheet);
+      if (!inside) {
+        // Toda fora da página: o PDF.js pula as letras, sem mexer no trecho, mas conta o espaço e a troca de tamanho.
+        if (before?.size === size) before.spaces += spaces;
+        else before = null;
+        return { str: word.text, run: { x, y, matrix, size, long: 0 } };
+      }
       const off = before?.run ? drift(before, start, line, size) : Infinity;
       if (off > JOIN.drift && off <= JOIN.gap) before.run.long = start - before.run.start;
       const run = off <= JOIN.drift ? before.run : { x, y, start, matrix, size };
-      const end = start + insidePage(ocrText(word.text), long, scale, { x, y, size, matrix }, page);
+      const end = start + inside;
       run.long = end - run.start;
-      before = { end, line, size, space, run };
+      before = { end, line, size, spaces, run };
       return { str: word.text, run };
     }
     const joined = !before?.run && drift(before, x, y, size) <= JOIN.drift;
     const base = joined ? before.base : y;
     const from = joined ? Math.min(x, before.end) : x;
-    before = { end: x + long, line: y, base, size, space };
+    before = { end: x + long, line: y, base, size, spaces };
     return { str: word.text, x0: from / page.width, y0: (page.height - base - size * 0.8) / page.height, x1: (x + long) / page.width, y1: (page.height - base + size * 0.2) / page.height };
   });
-  return boxes.map(({ run, ...box }) => (run ? { ...box, ...(run.box ??= runBox(run, page)) } : box));
+  return boxes.map(({ run, ...box }) => (run ? { ...box, ...(run.box ??= runBox(run, sheet)) } : box));
 }
 
 // A caixa de um trecho torto, como a do pdf-render.js (tiltedBox).
