@@ -94,12 +94,35 @@ export function ocrLayer(words, { box, rotate = 0, ...exact }, fontName) {
 }
 
 // Quando o PDF.js junta uma palavra à anterior num trecho só (getTextContent), em tamanhos da letra: o vão entre as duas, da
-// menor sobreposição ao maior espaço, e quanto a linha de base pode variar.
-const JOIN = { overlap: -0.2, touching: 0.03, tight: 0.102, wide: 0.6, drift: 0.25 };
+// menor sobreposição ao maior espaço, e quanto a linha de base pode variar. Acima disso, até `gap`, a palavra começa outro
+// trecho, mas o vão fica no anterior.
+const JOIN = { overlap: -0.2, touching: 0.03, tight: 0.102, wide: 0.6, drift: 0.25, gap: 1 };
+
+// Quanto a linha de base (`line`) varia da palavra anterior para a que começa em `start`, ao longo da linha, em tamanhos da
+// letra. Infinity: o vão entre as duas já as separa.
+function drift(before, start, line, size) {
+  if (before?.size !== size) return Infinity;
+  const gap = (start - before.end) / size;
+  if (gap < JOIN.overlap || gap > JOIN.wide || (before.space && gap > JOIN.touching && gap <= JOIN.tight)) return Infinity;
+  return Math.abs(line - before.line) / size;
+}
+
+// Até onde vai, em pontos, a parte da palavra torta que o PDF.js lê: ele pula as letras que começam fora da página.
+function insidePage(text, long, scale, { x, y, size, matrix: [a, b] }, page) {
+  const out = (s) => x + a * s > page.width || y + b * s < 0 || y + b * s > page.height;
+  if (!out(long)) return long;
+  let end = 0;
+  for (const char of text) {
+    if (out(end)) break;
+    end += (textWidth(char, OCR_FONT, size) * scale) / 100;
+  }
+  return end;
+}
 
 /**
  * O lugar de cada palavra da camada no texto que o PDF.js lê de uma página sem giro (pageTexts, em pdf-render.js). A
- * palavra que ele junta à anterior tem a altura do começo do trecho e leva o vão entre as duas.
+ * palavra que ele junta à anterior tem a altura do começo do trecho e leva o vão entre as duas. Na página torta, ela leva o
+ * trecho inteiro, dos quatro cantos: é nele que a conferência das tarjas mede a parte da altura que entra na tarja.
  * @param {import('./ocr.js').OcrWord[]} words
  * @param {{x: number, y: number, w: number, h: number}} at onde a imagem fica na página, em pontos
  * @param {{width: number, height: number}} page
@@ -107,25 +130,42 @@ const JOIN = { overlap: -0.2, touching: 0.03, tight: 0.102, wide: 0.6, drift: 0.
  */
 export function layerBoxes(words, at, page) {
   const area = { box: [at.x, at.y, at.x + at.w, at.y + at.h], rotate: 0, width: at.w, height: at.h };
-  let before = null; // a palavra anterior: onde ela acaba, a linha de base dela e a do começo do trecho
-  return words.map((word, i) => {
+  // A palavra anterior: onde ela acaba, a linha de base dela e o começo do trecho (base na página reta, run na torta).
+  let before = null;
+  const boxes = words.map((word, i) => {
     const placed = place(words, i, area);
     const [size, x, y] = [placed.size, placed.x, placed.y].map(Number);
     const long = (textWidth(ocrText(word.text), OCR_FONT, size) * Number(placed.scale)) / 100;
+    const space = placed.text.endsWith(' ');
     if (word.angle) {
-      before = null;
-      const [a, b, c, d] = placed.matrix.split(' ').map(Number);
-      const quad = [[0, -0.2], [long, -0.2], [long, 0.8], [0, 0.8]]
-        .map(([s, t]) => [(x + a * s + c * t * size) / page.width, (page.height - y - b * s - d * t * size) / page.height]);
-      const [xs, ys] = [quad.map(([u]) => u), quad.map(([, v]) => v)];
-      return { str: word.text, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), quad };
+      // O PDF.js mede a distância até a linha de base dividida pela largura das letras (Tz) de cada palavra.
+      const matrix = placed.matrix.split(' ').map(Number);
+      const [a, b, c, d] = matrix;
+      const scale = Number(placed.scale);
+      const unit = a * a + b * b; // perto de 1: a matriz vai arredondada
+      const start = (a * x + b * y) / unit;
+      const line = ((c * x + d * y) * 100) / (scale * unit);
+      const off = before?.run ? drift(before, start, line, size) : Infinity;
+      if (off > JOIN.drift && off <= JOIN.gap) before.run.long = start - before.run.start;
+      const run = off <= JOIN.drift ? before.run : { x, y, start, matrix, size };
+      const end = start + insidePage(ocrText(word.text), long, scale, { x, y, size, matrix }, page);
+      run.long = end - run.start;
+      before = { end, line, size, space, run };
+      return { str: word.text, run };
     }
-    const gap = before && (x - before.end) / size;
-    const joined = before && before.size === size && gap >= JOIN.overlap && gap <= JOIN.wide && Math.abs(y - before.y) <= JOIN.drift * size
-      && !(before.space && gap > JOIN.touching && gap <= JOIN.tight);
+    const joined = !before?.run && drift(before, x, y, size) <= JOIN.drift;
     const base = joined ? before.base : y;
     const from = joined ? Math.min(x, before.end) : x;
-    before = { end: x + long, y, base, size, space: placed.text.endsWith(' ') };
+    before = { end: x + long, line: y, base, size, space };
     return { str: word.text, x0: from / page.width, y0: (page.height - base - size * 0.8) / page.height, x1: (x + long) / page.width, y1: (page.height - base + size * 0.2) / page.height };
   });
+  return boxes.map(({ run, ...box }) => (run ? { ...box, ...(run.box ??= runBox(run, page)) } : box));
+}
+
+// A caixa de um trecho torto, como a do pdf-render.js (tiltedBox).
+function runBox({ x, y, matrix: [a, b, c, d], size, long }, page) {
+  const quad = [[0, -0.2], [long, -0.2], [long, 0.8], [0, 0.8]]
+    .map(([s, t]) => [(x + a * s + c * t * size) / page.width, (page.height - y - b * s - d * t * size) / page.height]);
+  const [xs, ys] = [quad.map(([u]) => u), quad.map(([, v]) => v)];
+  return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), quad };
 }
