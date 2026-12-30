@@ -178,6 +178,7 @@ const els = {
   findData: $('#find-data'),
   findDialog: $('#find-dialog'),
   findSummary: $('#find-summary'),
+  findHint: $('#find-hint'),
   findList: $('#find-list'),
   findApply: $('#find-apply'),
   findCancel: $('#find-cancel'),
@@ -3551,7 +3552,7 @@ function findInWords(words, size) {
     if (word.last) line++;
     return piece;
   });
-  return findInPieces(pieces, size).map((found) => ({ ...found, rect: unskewRect(padRect(found.rect, size, 0.3), angle, size) }));
+  return findInPieces(pieces, size, { ocr: true }).map((found) => ({ ...found, rect: unskewRect(padRect(found.rect, size, 0.3), angle, size) }));
 }
 
 // Word: a posição exata de cada letra sai das larguras das fontes padrão (as mesmas do PDF).
@@ -3575,10 +3576,10 @@ function findInDocument(page) {
 // Onde o trecho começa e onde termina (pdf-render.js).
 const readingSpan = ({ x0, x1, turned, quad }) => (turned || quad?.[1][0] < quad?.[0][0] - 1e-6 ? [x1, x0] : [x0, x1]);
 
-async function findInPdfPage(page, startEngine) {
+async function findInPdfPage(page, startEngine, byOcr) {
   const tools = await loadPdfTools();
   const { items, width, height } = await tools.pdfPageTextItems(page.doc, page.index);
-  if (!items.length) return findInScannedPage(page, startEngine, { width, height });
+  if (!items.length) return findInScannedPage(page, startEngine, byOcr, { width, height });
   const pieces = items.map((item) => ({ str: item.str, xs: charPositions(item.str, ...readingSpan(item), item.family), y0: item.y0, y1: item.y1 }));
   // A posição de cada letra é estimada: a tarja ganha uma margem maior.
   return findInPieces(pieces, { width, height })
@@ -3588,8 +3589,9 @@ async function findInPdfPage(page, startEngine) {
 
 // Página de PDF escaneada (sem texto): lida pelo OCR como aparece no app, como as fotos, e o resultado fica
 // guardado para gerar o PDF. As caixas já saem na página como aparece, que é onde as tarjas são marcadas.
-async function findInScannedPage(page, startEngine, { width, height }) {
+async function findInScannedPage(page, startEngine, byOcr, { width, height }) {
   await ensureOcr(page, startEngine);
+  byOcr();
   const size = page.rotation % 180 !== 0 ? { width: height, height: width } : { width, height };
   return findInWords(page.ocr.words, size);
 }
@@ -3630,8 +3632,9 @@ async function recognizePhoto(page, startEngine) {
 }
 
 // Foto: o texto do OCR (já tarjado). Sem ele, o reconhecimento roda agora e fica guardado para gerar o PDF.
-async function findInPhoto(page, startEngine) {
+async function findInPhoto(page, startEngine, byOcr) {
   await ensureOcr(page, startEngine);
+  byOcr();
   const size = page.ocr.size ?? { width: 1, height: 1.414 };
   return findInWords(page.ocr.words, size);
 }
@@ -3668,6 +3671,8 @@ async function findData() {
   const unreadable = [];
   let spent = 0; // tempo das fotos já lidas: base da estimativa do tempo que falta
   let done = 0;
+  let ocrRead = false; // alguma página foi lida por OCR
+  const byOcr = () => { ocrRead = true; };
   let ok = false;
   try {
     for (const [i, page] of list.entries()) {
@@ -3680,7 +3685,7 @@ async function findData() {
       const start = performance.now();
       let found;
       try {
-        found = isDocument(page) ? findInDocument(page) : page.kind === 'pdf' ? await findInPdfPage(page, startEngine) : await findInPhoto(page, startEngine);
+        found = isDocument(page) ? findInDocument(page) : page.kind === 'pdf' ? await findInPdfPage(page, startEngine, byOcr) : await findInPhoto(page, startEngine, byOcr);
         if (reading) {
           spent += performance.now() - start;
           done++;
@@ -3714,16 +3719,19 @@ async function findData() {
   }
   await suggestFileName(); // o OCR pode ter acabado de ler páginas (#43)
   const missed = !unreadable.length ? '' : ` ${plural(unreadable.length, 'Não deu para ler o texto da página {pages}.', 'Não deu para ler o texto das páginas {pages}.', { pages: unreadable.join(', ') })}`;
+  const hint = ocrRead ? t('Em foto e página digitalizada, a leitura pode falhar. Confira se sobrou algum dado à vista antes de compartilhar.') : '';
   if (!groups.size) {
-    announce(`${t('Não achei CPF, CNPJ, e-mail, telefone, CEP nem cartão no texto das páginas.')}${missed}`);
+    announce(`${t('Não achei CPF, CNPJ, e-mail, telefone, CEP nem cartão no texto das páginas.')}${missed}${hint && ` ${hint}`}`);
     els.findData.focus();
     return;
   }
-  showFindings([...groups.values()], missed);
+  showFindings([...groups.values()], missed, hint);
 }
 
-function showFindings(list, missed) {
+function showFindings(list, missed, hint) {
   findings = list;
+  els.findHint.textContent = hint;
+  els.findHint.hidden = !hint;
   const pages = new Set(list.map(({ index }) => index)).size;
   els.findSummary.textContent = `${t('{data} em {pages}. Desmarque o que não precisa ser tarjado.', { data: plural(list.length, '{n} dado', '{n} dados'), pages: plural(pages, '{n} página', '{n} páginas') })}${missed}`;
   const image = list.find(({ page }) => hasImage(page))?.page;

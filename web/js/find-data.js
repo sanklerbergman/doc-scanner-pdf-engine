@@ -4,7 +4,7 @@
 // nunca vão para o console. Código puro, sem DOM.
 import { t } from './i18n.js';
 
-export const TYPE_LABELS = { cpf: 'CPF', cnpj: 'CNPJ', email: t('E-mail'), telefone: t('Telefone'), cep: 'CEP', cartao: t('Cartão') };
+export const TYPE_LABELS = { cpf: 'CPF', cnpj: 'CNPJ', email: t('E-mail'), telefone: t('Telefone'), cep: 'CEP', cartao: t('Cartão'), site: t('E-mail ou site') };
 
 // Prioridade quando dois achados se sobrepõem: fica o de cima (um CPF não vira também "telefone").
 const PRIORITY = ['cpf', 'cnpj', 'cartao', 'email', 'cep', 'telefone'];
@@ -96,26 +96,111 @@ export function findSensitive(text) {
   return found.sort((a, b) => a.start - b.start);
 }
 
+// ---------- E-mail no texto lido por OCR ----------
+// O OCR costuma ler o "@" como outra coisa ("G", "Q", "&", "(D", "O"...) e às vezes parte o endereço ali. Por isso, no texto
+// dele, vale a palavra que termina como endereço da internet, com ou sem o "@". O fim é todo minúsculo ou todo maiúsculo:
+// "casa.Com" é o fim de uma frase colado na outra.
+const NET_END = /[\p{L}\p{N}]\.((?:com|net|org|gov|edu|mil|info|biz|app|online|co(?=\.))(?:\.\p{L}{2})?|br|pt)$/iu;
+const endsAsAddress = (text) => {
+  const end = NET_END.exec(text)?.[1];
+  return !!end && (end === end.toLowerCase() || end === end.toUpperCase());
+};
+
+// O texto sem os sinais do fim (o ponto final, o parêntese de fora). Num laço, e não numa expressão regular: com ela, uma
+// fila longa de sinais levaria um tempo que cresce com o quadrado do tamanho.
+function trimEnd(text) {
+  let end = text.length;
+  while (end) {
+    const size = end > 1 && /[\uDC00-\uDFFF]/.test(text[end - 1]) && /[\uD800-\uDBFF]/.test(text[end - 2]) ? 2 : 1;
+    if (/[\p{L}\p{N}]/u.test(text.slice(end - size, end))) break;
+    end -= size;
+  }
+  return text.slice(0, end);
+}
+
+// Um e-mail com o "@" lido, com o nome antes dele.
+const EMAIL = new RegExp(PATTERNS.email.source, 'u');
+// O começo de um site partido pela leitura ("http://" e "exemplo.com", "www." e "exemplo.com.br").
+const SITE_START = /(?:^|[^\p{L}\p{N}])(?:https?:?\/*|w{2,4}[.,])$/iu;
+
+// O "@" mal lido no começo de uma palavra (ou sozinho) e no fim dela.
+const SIGN_FIRST = /^(?:[(\p{Lu}]?[@&©®]|\([DOPQB](?=[\p{L}\p{N}]|$)|Q(?=\p{Ll}|$))/u;
+const SIGN_LAST = /(?:^|[\p{L}\p{N}(])[@&©®]$|(?:^|[\p{L}\p{N}])\([DOPQB]$|(?:^|\p{Ll})Q$/u;
+
+// Duas palavras vizinhas são o mesmo endereço, partido pela leitura. gap: o vão entre elas, em alturas de letra (o espaço
+// comum mede de 0,28 a 0,6).
+function sameAddress(before, after, gap) {
+  if (gap >= 1) return false;
+  // Juntos, "http://" e o resto começam como site e ficam de fora.
+  if (SITE_START.test(before) && /^[:/.]*[\p{L}\p{N}]/u.test(after)) return true;
+  // A palavra que já termina como endereço só se junta à seguinte para completar o fim dele (".com" e ".br").
+  if (endsAsAddress(trimEnd(before)) && !(/^\.?\p{L}{2,6}(?:\.\p{L}{2})?$/u.test(trimEnd(after)) && endsAsAddress(trimEnd(before + after)))) return false;
+  // A que já traz um e-mail com o "@" só cresce para a esquerda com prova de que a leitura a partiu: ponto, "_" ou hífen no
+  // fim da anterior, com um vão menor que o espaço comum.
+  if (EMAIL.test(after)) return gap < 0.27 && /[\p{L}\p{N}][._-]$/u.test(before);
+  if (SIGN_FIRST.test(after) && /[\p{L}\p{N}]$/u.test(before)) return true;
+  if (SIGN_LAST.test(before) && /^[\p{L}\p{N}]/u.test(after)) return true;
+  if (/^\.\p{L}/u.test(after) && endsAsAddress(`x${after}`)) return true;
+  return gap < 0.27 && (/[\p{L}\p{N}][._,-]$/u.test(before) || /^[._-][\p{L}\p{N}]/u.test(after));
+}
+
+/**
+ * Endereços num texto lido por OCR: as palavras que terminam como endereço da internet, menos as que começam como site
+ * ("www." ou "http").
+ * @param {string} text
+ * @returns {Array<{start: number, end: number}>}
+ */
+export function findAddresses(text) {
+  const found = [];
+  const add = (raw, index) => {
+    const address = addressIn(raw);
+    if (address) found.push({ start: index + address.start, end: index + address.end });
+  };
+  for (const { 0: raw, index } of text.matchAll(/[^\s;<>"]+/g)) {
+    // A vírgula logo depois de um endereço o termina: dois endereços separados por vírgula são dois. (Só o fim da palavra
+    // decide, para o tempo crescer em linha reta.)
+    let from = 0;
+    for (const { index: comma } of raw.matchAll(/,/g)) {
+      if (comma > from && endsAsAddress(raw.slice(Math.max(from, comma - 16), comma))) {
+        add(raw.slice(from, comma), index + from);
+        from = comma + 1;
+      }
+    }
+    add(raw.slice(from), index + from);
+  }
+  return found;
+}
+
+// Onde fica o endereço numa palavra, sem "E-mail:" nem os sinais de fora; null se ela não termina como endereço ou começa
+// como site.
+function addressIn(raw) {
+  const word = trimEnd(raw);
+  if (!endsAsAddress(word) || /(?:^|[^\p{L}\p{N}.])(?:w{2,4}[.,]|http)/iu.test(word)) return null;
+  const start = word.match(/^(?:.*[:/])?[^\p{L}\p{N}]*/u)[0].length; // "E-mail:" e o parêntese de fora
+  return /\p{L}/u.test(word.slice(start).replace(NET_END, '')) ? { start, end: word.length } : null;
+}
+
 /**
  * Acha os dados no texto de uma página e devolve a área de cada um, para virar tarja.
  * @param {Array<{str: string, xs: number[], y0: number, y1: number, line?: number}>} pieces trechos de texto, com a
  *   posição de cada caractere na ordem da leitura (xs: str.length + 1 valores, de 0 a 1) e a altura da linha (de 0 a 1).
  *   line: a linha do trecho, quando quem chama já sabe (as palavras do OCR); sem ela, a linha sai da altura
  * @param {{width: number, height: number}} size tamanho da página (qualquer unidade), para medir os espaços
+ * @param {{ocr?: boolean}} [options] ocr: o texto foi lido por OCR, e o endereço sem o "@" também vale (tipo site)
  * @returns {Array<{type: string, value: string, rect: {x0: number, y0: number, x1: number, y1: number}}>}
  */
-export function findInPieces(pieces, size) {
+export function findInPieces(pieces, size, options = {}) {
   const back = (piece) => piece.xs.at(-1) < piece.xs[0];
   const turn = ({ y0, y1, ...rest }) => ({ ...rest, y0: 1 - y1, y1: 1 - y0 });
   return [
-    ...findInLines(pieces.filter((piece) => !back(piece)), size),
-    ...findInLines(pieces.filter(back).map((piece) => turn({ ...piece, xs: piece.xs.map((x) => 1 - x) })), size)
+    ...findInLines(pieces.filter((piece) => !back(piece)), size, options),
+    ...findInLines(pieces.filter(back).map((piece) => turn({ ...piece, xs: piece.xs.map((x) => 1 - x) })), size, options)
       .map((found) => ({ ...found, rect: turn({ ...found.rect, x0: 1 - found.rect.x1, x1: 1 - found.rect.x0 }) })),
   ];
 }
 
 // Os trechos de um sentido só, com xs crescente.
-function findInLines(pieces, { width, height }) {
+function findInLines(pieces, { width, height }, { ocr = false }) {
   const lines = [];
   const sorted = pieces.filter((piece) => piece.str).sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1) || a.xs[0] - b.xs[0]);
   for (const piece of sorted) {
@@ -136,41 +221,72 @@ function findInLines(pieces, { width, height }) {
   const out = [];
   for (const line of lines) {
     line.pieces.sort((a, b) => a.xs[0] - b.xs[0]);
-    // Texto da linha, com um espaço entre trechos afastados; map: de cada caractere para o trecho e a posição.
-    let text = '';
-    const map = [];
-    let previous = null;
-    for (const piece of line.pieces) {
-      if (previous) {
-        const gap = (piece.xs[0] - previous.xs[previous.xs.length - 1]) * width;
-        // Na linha do OCR, a altura é a das duas palavras: a da linha torta inteira vai além da altura das letras.
-        const lineHeight = (line.id === undefined ? line.y1 - line.y0 : Math.max(piece.y1 - piece.y0, previous.y1 - previous.y0)) * height;
-        // O OCR às vezes parte um número na pontuação ("123.456" e ".789-09"), com um vão entre as palavras: perto
-        // assim, número e pontuação continuam juntos, sem espaço.
-        const split = gap < lineHeight * 1.5 && (/\d$/.test(previous.str) && /^[.\/-]\d/.test(piece.str) || /\d[.\/-]$/.test(previous.str) && /^\d/.test(piece.str));
-        if (gap > lineHeight * 0.2 && !split && !/\s$/.test(text) && !/^\s/.test(piece.str)) {
-          text += ' ';
-          map.push(null);
+    const cells = new Map(line.pieces.map((piece) => [piece, Array.from({ length: piece.str.length }, (_, i) => ({ piece, i }))]));
+    // Texto da linha, com um espaço entre trechos afastados; map: de cada caractere para o trecho e a posição. joins: quando
+    // dois trechos afastados continuam juntos, pela palavra lida até ali (os trechos já juntos) e pelo trecho seguinte.
+    const read = (joins) => {
+      let text = '';
+      const map = [];
+      let previous = null;
+      let word = '';
+      for (const piece of line.pieces) {
+        if (previous) {
+          const gap = (piece.xs[0] - previous.xs[previous.xs.length - 1]) * width;
+          // Na linha do OCR, a altura é a das duas palavras: a da linha torta inteira vai além da altura das letras.
+          const lineHeight = (line.id === undefined ? line.y1 - line.y0 : Math.max(piece.y1 - piece.y0, previous.y1 - previous.y0)) * height;
+          if (gap > lineHeight * 0.2 && !joins(word.slice(-64), piece.str, gap / lineHeight) && !/\s$/.test(text) && !/^\s/.test(piece.str)) {
+            text += ' ';
+            map.push(null);
+            word = '';
+          }
         }
+        word = /\s/.test(piece.str) ? piece.str.split(/\s/).at(-1) : word + piece.str;
+        text += piece.str;
+        map.push(...cells.get(piece));
+        previous = piece;
       }
-      for (let i = 0; i < piece.str.length; i++) {
-        text += piece.str[i];
-        map.push({ piece, i });
-      }
-      previous = piece;
-    }
-    for (const { type, start, end, value } of findSensitive(text)) {
+      return { text, map };
+    };
+    // O OCR às vezes parte um número na pontuação ("123.456" e ".789-09"), com um vão entre as palavras: perto assim, número e
+    // pontuação continuam juntos, sem espaço.
+    const plain = read((before, after, gap) => gap < 1.5 && (/\d$/.test(before) && /^[.\/-]\d/.test(after) || /\d[.\/-]$/.test(before) && /^\d/.test(after)));
+    let results = findSensitive(plain.text).map(({ type, start, end, value }) => ({ type, value, at: plain.map.slice(start, end).filter(Boolean) }));
+    if (ocr) results = withAddresses(results, read(sameAddress), plain.map);
+    for (const { type, value, at } of results) {
       let rect = null;
-      for (let k = start; k < end; k++) {
-        const at = map[k];
-        if (!at) continue;
-        const box = { x0: at.piece.xs[at.i], x1: at.piece.xs[at.i + 1], y0: at.piece.y0, y1: at.piece.y1 };
+      for (const { piece, i } of at) {
+        const box = { x0: piece.xs[i], x1: piece.xs[i + 1], y0: piece.y0, y1: piece.y1 };
         rect = rect ? { x0: Math.min(rect.x0, box.x0), y0: Math.min(rect.y0, box.y0), x1: Math.max(rect.x1, box.x1), y1: Math.max(rect.y1, box.y1) } : box;
       }
       if (rect) out.push({ type, value, rect });
     }
   }
   return out;
+}
+
+// Os dados de uma linha do OCR com os endereços dela. O e-mail com "@" fica como está, a não ser que a leitura o tenha partido
+// e só um pedaço dele tenha sido achado: aí vale o endereço inteiro.
+function withAddresses(results, { text, map }, order) {
+  const added = [];
+  let kept = results;
+  // As letras de outro dado achado (CPF, CNPJ, telefone, CEP, cartão) não entram no endereço: ele começa depois delas.
+  const taken = new Set(results.filter(({ type }) => type !== 'email').flatMap(({ at }) => at));
+  for (let { start, end } of findAddresses(text)) {
+    let cut = end;
+    while (cut > start && !taken.has(map[cut - 1])) cut--;
+    if (cut > start) {
+      const rest = addressIn(text.slice(cut, end));
+      if (!rest) continue;
+      start = cut + rest.start;
+    }
+    const at = map.slice(start, end);
+    const inside = kept.filter(({ type, at: cells }) => type === 'email' && cells.some((cell) => at.includes(cell)));
+    if (inside.length && at.every(({ piece }) => piece === at[0].piece)) continue;
+    if (inside.some(({ at: cells }) => at.every((cell) => cells.includes(cell)))) continue;
+    kept = kept.filter((found) => !inside.includes(found));
+    added.push({ type: inside.length ? 'email' : 'site', value: text.slice(start, end), at });
+  }
+  return added.length ? [...kept, ...added].sort((a, b) => order.indexOf(a.at[0]) - order.indexOf(b.at[0])) : results;
 }
 
 /**

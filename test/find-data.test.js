@@ -2,7 +2,7 @@
 // e a área de cada dado na página.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { findSensitive, findInPieces, padRect, validCpf, validCnpj, validLuhn } from '../web/js/find-data.js';
+import { findSensitive, findAddresses, findInPieces, padRect, validCpf, validCnpj, validLuhn } from '../web/js/find-data.js';
 
 const found = (text) => findSensitive(text).map(({ type, value }) => `${type}:${value}`);
 
@@ -110,6 +110,154 @@ test('palavras do OCR numa linha um pouco torta: a linha que o OCR leu junta o C
   // O vão entre as palavras é medido pela altura delas, não pela da linha torta inteira: "CPF" e o número continuam
   // separados por um espaço (colados, "CPF529.982.247-25" não seria achado).
   assert.equal(findInPieces([{ ...piece('CPF', 0.1, 0.01, 0.1, 0.12), line: 0 }, { ...piece('529.982.247-25', 0.14, 0.01, 0.13, 0.15), line: 0 }], size)[0]?.value, '529.982.247-25');
+});
+
+// Palavras de uma linha lida por OCR, com letras de 0,01 numa linha de 0,02 de altura: [texto, vão antes dela em alturas].
+function ocrLine(...list) {
+  let x = 0.1;
+  return list.map(([str, gap = 0.5]) => {
+    const word = { ...piece(str, x + gap * 0.02, 0.01), line: 0 };
+    x = word.xs.at(-1);
+    return word;
+  });
+}
+const SQUARE = { width: 1000, height: 1000 };
+const inOcr = (...list) => findInPieces(ocrLine(...list), SQUARE, { ocr: true });
+const names = (list) => list.map(({ type, value }) => `${type}:${value}`);
+
+test('texto lido por OCR (#107): a palavra que termina como endereço da internet é sugerida, mesmo sem o "@"', () => {
+  assert.deepEqual(names(inOcr(['amarildo@exemplo.com'])), ['email:amarildo@exemplo.com']);
+  assert.deepEqual(names(inOcr(['amarildoGexemplo.com'])), ['site:amarildoGexemplo.com']);
+  assert.deepEqual(names(inOcr(['contato&exemplo.com.br'])), ['site:contato&exemplo.com.br']);
+  assert.deepEqual(inOcr(['www.exemplo.com.br']), []);
+  assert.deepEqual(inOcr(['nota.pdf']), []);
+  const address = (text) => findAddresses(text).map(({ start, end }) => text.slice(start, end));
+  for (const good of ['ana(Dexemplo.org', 'anaQexemplo.net', 'contatoOprefeitura.gov.br', 'paulo99&usp.br', 'MARCIAGEXEMPLO.COM.BR', 'joao_s(&correio.net']) assert.deepEqual(address(`Fale com ${good} hoje`), [good]);
+  assert.deepEqual(address('E-mail:anaGexemplo.com; (rgomes(Descola.com), "beto&loja.com.br". leoGa.com;biaGb.com'), ['anaGexemplo.com', 'rgomes(Descola.com', 'beto&loja.com.br', 'leoGa.com', 'biaGb.com']);
+  for (const other of ['http://exemplo.com', 'https://www.exemplo.com.br/ajuda', 'Site:www.exemplo.com', '(www.exemplo.com)', 'exemplo.com/ajuda', 'casa.Com isso', 'R$ 1.234,56', 'art.5', '12.345.br', 'foto.jpg', 'S.A.', 'fim.', '.com']) assert.deepEqual(address(other), [], other);
+});
+
+test('texto que não veio do OCR: só o e-mail com "@", como antes', () => {
+  for (const text of ['amarildoGexemplo.com', 'contato&exemplo.com.br', 'exemplo.com']) assert.deepEqual(findInPieces([piece(text, 0.1, 0.01)], SQUARE), []);
+  assert.deepEqual(names(findInPieces([piece('amarildo@exemplo.com', 0.1, 0.01)], SQUARE)), ['email:amarildo@exemplo.com']);
+});
+
+test('endereço que o OCR partiu em mais de uma palavra: a área cobre do começo ao fim', () => {
+  const cases = [
+    [['atendimento'], ['&prefeitura.gov.br', 0.3]], [['contato'], ['Q&exemplo.com.br', 0.41]], [['contato'], ['Qexemplo.com.br', 0.35]],
+    [['atendimento'], ['O&prefeitura.gov.br', 0.26]], [['amarildo&'], ['exemplo.com', 0.27]], [['amarildoQ&'], ['exemplo.com', 0.38]], [['ana(D'], ['exemplo.com', 0.4]],
+    [['amarildo'], ['@exemplo.com', 0.5]], [['amarildo'], ['@', 0.5], ['exemplo.com', 0.5]], [['anaGexemplo'], ['.com.br', 0.5]], [['anaGexemplo.'], ['com', 0.2]],
+    [['joao.'], ['souza22(Dcorreio.net', 0.24]], [['joao'], ['souza22Gcorreio.net', 0.04]],
+  ];
+  for (const parts of cases) {
+    const line = ocrLine(['Enviar'], ['para'], ...parts.map(([str, gap]) => [str, gap ?? 0.5]), ['até'], ['sexta-feira']);
+    const label = JSON.stringify(parts);
+    const [only, ...rest] = findInPieces(line, SQUARE, { ocr: true });
+    assert.deepEqual(rest, [], label);
+    assert.equal(only?.value, parts.map(([str]) => str).join(''), label);
+    assert.ok(Math.abs(only.rect.x0 - line[2].xs[0]) < 1e-9 && Math.abs(only.rect.x1 - line[1 + parts.length].xs.at(-1)) < 1e-9, label);
+  }
+  // Com o "@" lido e só o fim do e-mail achado, vale o endereço inteiro, uma vez só.
+  assert.deepEqual(names(inOcr(['(joao.'], ['souza22@correio.net)', 0.24])), ['email:joao.souza22@correio.net']);
+  // Palavras de verdade, separadas por um espaço comum, ficam de fora.
+  assert.deepEqual(names(inOcr(['Contato.'], ['anaGexemplo.com', 0.4], ['conferido', 0.4])), ['site:anaGexemplo.com']);
+  assert.deepEqual(names(inOcr(['Silva'], ['&', 0.4], ['Souza', 0.4], ['anaGexemplo.com', 0.4])), ['site:anaGexemplo.com']);
+});
+
+test('texto lido por OCR: CPF, CNPJ, telefone, CEP, cartão e e-mail continuam como antes, também ao lado de um endereço', () => {
+  const data = [['529.982.247-25'], ['11.222.333/0001-81'], ['(11)'], ['91234-5678'], ['CEP'], ['01310-100'], ['4111'], ['1111'], ['1111'], ['1111'], ['ana@exemplo.com,beto@exemplo.com']];
+  const before = findInPieces(ocrLine(...data), SQUARE);
+  assert.deepEqual(names(before), ['cpf:529.982.247-25', 'cnpj:11.222.333/0001-81', 'telefone:(11) 91234-5678', 'cep:01310-100', 'cartao:4111 1111 1111 1111', 'email:ana@exemplo.com', 'email:beto@exemplo.com']);
+  assert.deepEqual(findInPieces(ocrLine(...data), SQUARE, { ocr: true }), before);
+  assert.deepEqual(names(inOcr(['529.982'], ['.247-25', 0.5], ['Qexemplo.com.br', 0.4])), ['cpf:529.982.247-25', 'site:Qexemplo.com.br']);
+});
+
+// Os vãos de um espaço apertado ao de um espaço largo, em alturas de letra.
+const GAPS = [0.24, 0.3, 0.4, 0.5, 0.6];
+// As palavras com o mesmo vão antes de cada uma, e o que é sugerido, com e sem a leitura do OCR.
+const spaced = (gap, words) => ocrLine(...words.map((str) => [str, gap]));
+// A área vai do começo da palavra first ao fim da palavra last.
+const spans = (found, line, first, last) => Math.abs(found.rect.x0 - line[first].xs[0]) < 1e-9 && Math.abs(found.rect.x1 - line[last].xs.at(-1)) < 1e-9;
+
+test('texto lido por OCR: o endereço continua sugerido com a palavra seguinte, que fica de fora', () => {
+  for (const gap of GAPS) {
+    for (const [words, value] of [
+      [['anaGexemplo.com', 'Quando'], 'anaGexemplo.com'], [['anaGexemplo.com', '(Outro)'], 'anaGexemplo.com'],
+      [['anaGexemplo.com', '&', 'outro'], 'anaGexemplo.com'], [['ana', '@exemplo.com', 'Quando'], 'ana@exemplo.com'],
+    ]) {
+      const line = spaced(gap, words);
+      const found = findInPieces(line, SQUARE, { ocr: true });
+      const label = `${JSON.stringify(words)} ${gap}`;
+      assert.deepEqual(found.map(({ value: v }) => v), [value], label);
+      assert.ok(spans(found[0], line, 0, value.length > words[0].length ? 1 : 0), label);
+    }
+    // Completar o fim do endereço continua valendo.
+    assert.deepEqual(names(inOcr(['anaGexemplo.com'], ['.br', gap], ['Quando', gap])), ['site:anaGexemplo.com.br'], String(gap));
+    // Com o "@" lido, como sem a leitura do OCR.
+    for (const words of [['ana@exemplo.com', 'Quando'], ['ana@exemplo.com', '&', 'outro'], ['ana@exemplo.com', '(Outro)']]) {
+      assert.deepEqual(names(findInPieces(spaced(gap, words), SQUARE, { ocr: true })), ['email:ana@exemplo.com'], `${JSON.stringify(words)} ${gap}`);
+    }
+  }
+});
+
+test('texto lido por OCR: o e-mail com o "@" não engole a palavra vizinha, e dois e-mails com vírgula são dois', () => {
+  for (const gap of GAPS) {
+    for (const [words, expected] of [
+      [['Enviar', 'para', 'Queiroz@exemplo.com'], ['email:Queiroz@exemplo.com']], [['Joao', 'Quadros', 'Queiroz@exemplo.com'], ['email:Queiroz@exemplo.com']],
+      [['Silva', '&', 'ana@exemplo.com'], ['email:ana@exemplo.com']], [['Ola,', 'ana@exemplo.com'], ['email:ana@exemplo.com']],
+      [['ana@exemplo.com,', 'beto@exemplo.com'], ['email:ana@exemplo.com', 'email:beto@exemplo.com']],
+    ]) {
+      const label = `${JSON.stringify(words)} ${gap}`;
+      const found = findInPieces(spaced(gap, words), SQUARE, { ocr: true });
+      assert.deepEqual(names(found), expected, label);
+      assert.deepEqual(found, findInPieces(spaced(gap, words), SQUARE), `${label}: como sem a leitura do OCR`);
+    }
+    // Sem o "@", dois endereços com vírgula também são dois.
+    assert.deepEqual(names(inOcr(['anaGexemplo.com,'], ['betoGexemplo.com', gap])), ['site:anaGexemplo.com', 'site:betoGexemplo.com'], String(gap));
+  }
+  assert.deepEqual(names(inOcr(['anaGexemplo.com,betoGexemplo.com'])), ['site:anaGexemplo.com', 'site:betoGexemplo.com']);
+  // O ponto colado e o vão curto são a prova de que a leitura partiu o e-mail.
+  assert.deepEqual(names(inOcr(['(joao.'], ['souza22@correio.net)', 0.24])), ['email:joao.souza22@correio.net']);
+});
+
+test('texto lido por OCR: o endereço não inclui um CPF, CNPJ, telefone, CEP ou cartão da mesma linha', () => {
+  const data = [[['529.982.247-25'], 'cpf:529.982.247-25'], [['11.222.333/0001-81'], 'cnpj:11.222.333/0001-81'], [['(11)', '91234-5678'], 'telefone:(11) 91234-5678'],
+    [['91234-5678'], 'telefone:91234-5678'], [['CEP', '01310-100'], 'cep:01310-100'], [['4111', '1111', '1111', '1111'], 'cartao:4111 1111 1111 1111'], [['529.982', '.247-25'], 'cpf:529.982.247-25']];
+  for (const gap of GAPS) {
+    for (const [words, datum] of data) {
+      for (const [address, value, type] of [['Queiroz@exemplo.com', 'Queiroz@exemplo.com', 'email'], ['QueirozGexemplo.com', 'QueirozGexemplo.com', 'site'], ['Qexemplo.com.br', 'Qexemplo.com.br', 'site']]) {
+        const line = spaced(gap, [...words, address]);
+        const label = `${JSON.stringify([...words, address])} ${gap}`;
+        const found = findInPieces(line, SQUARE, { ocr: true });
+        assert.deepEqual(names(found), [datum, `${type}:${value}`], label);
+        assert.ok(spans(found[1], line, words.length, words.length), label);
+        assert.deepEqual(found[0], findInPieces(line, SQUARE)[0], `${label}: o mesmo de antes`);
+      }
+    }
+  }
+  for (const text of ['529.982.247-25,anaGexemplo.com', '529.982.247-25;anaGexemplo.com', 'CPF:529.982.247-25,anaGexemplo.com']) {
+    const found = inOcr([text]);
+    assert.deepEqual(names(found), ['cpf:529.982.247-25', 'site:anaGexemplo.com'], text);
+    assert.ok(found[1].rect.x0 > found[0].rect.x1, text);
+  }
+});
+
+test('texto lido por OCR: o site partido pela leitura ("http://", "www.") continua de fora', () => {
+  for (const gap of GAPS) {
+    for (const words of [['http://', 'exemplo.com'], ['https://', 'exemplo.com.br'], ['http:', '//exemplo.com'], ['www.', 'exemplo.com.br'], ['Site:', 'www.', 'exemplo.com']]) {
+      assert.deepEqual(findInPieces(spaced(gap, words), SQUARE, { ocr: true }), [], `${JSON.stringify(words)} ${gap}`);
+    }
+    // O e-mail ao lado continua.
+    assert.deepEqual(names(inOcr(['www.', 0.5], ['exemplo.com.br', gap], ['anaGexemplo.com', 0.5])), ['site:anaGexemplo.com'], String(gap));
+  }
+});
+
+test('texto lido por OCR: a busca de endereços leva um tempo que cresce em linha reta', () => {
+  const time = (text) => { const start = performance.now(); findAddresses(text); return performance.now() - start; };
+  for (const text of ['!'.repeat(60000) + 'a', ':'.repeat(60000) + 'a.com', ','.repeat(60000) + 'a.com', 'a,'.repeat(30000) + 'a.com', 'a.'.repeat(30000) + 'b.com']) {
+    time(text.slice(0, 100));
+    assert.ok(time(text) < 300, `${text.slice(0, 4)}...: ${time(text).toFixed(0)} ms`);
+  }
 });
 
 test('margem da tarja: cresce em volta, proporcional à altura, sem sair da página', () => {
