@@ -3520,8 +3520,8 @@ els.share.addEventListener('click', async () => {
 
 let findings = null; // enquanto a janela está aberta: [{page, index, type, value, rects}]
 
-// Posição de cada caractere de um trecho (de x0 a x1), pela largura das letras numa fonte parecida: no PDF e na
-// foto, só se sabe onde o trecho começa e termina.
+// Posição de cada caractere de um trecho (de x0, onde ele começa, a x1), pela largura das letras numa fonte parecida: no
+// PDF e na foto, só se sabe onde o trecho começa e termina.
 const measureContext = document.createElement('canvas').getContext('2d');
 function charPositions(text, x0, x1, family = 'sans-serif') {
   measureContext.font = `100px ${family}`;
@@ -3572,11 +3572,14 @@ function findInDocument(page) {
   return findInPieces(pieces, { width, height }).map((found) => ({ ...found, rect: toRotatedRects([found.rect], page.rotation)[0] }));
 }
 
+// Onde o trecho começa e onde termina (pdf-render.js).
+const readingSpan = ({ x0, x1, turned, quad }) => (turned || quad?.[1][0] < quad?.[0][0] - 1e-6 ? [x1, x0] : [x0, x1]);
+
 async function findInPdfPage(page, startEngine) {
   const tools = await loadPdfTools();
   const { items, width, height } = await tools.pdfPageTextItems(page.doc, page.index);
   if (!items.length) return findInScannedPage(page, startEngine, { width, height });
-  const pieces = items.map((item) => ({ str: item.str, xs: charPositions(item.str, item.x0, item.x1, item.family), y0: item.y0, y1: item.y1 }));
+  const pieces = items.map((item) => ({ str: item.str, xs: charPositions(item.str, ...readingSpan(item), item.family), y0: item.y0, y1: item.y1 }));
   // A posição de cada letra é estimada: a tarja ganha uma margem maior.
   return findInPieces(pieces, { width, height })
     .map((found) => ({ ...found, rect: toRotatedRects([padRect(found.rect, { width, height }, 0.3)], page.rotation)[0] }))

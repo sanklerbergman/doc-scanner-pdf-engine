@@ -99,12 +99,23 @@ export function findSensitive(text) {
 /**
  * Acha os dados no texto de uma página e devolve a área de cada um, para virar tarja.
  * @param {Array<{str: string, xs: number[], y0: number, y1: number, line?: number}>} pieces trechos de texto, com a
- *   posição de cada caractere (xs: str.length + 1 valores, de 0 a 1) e a altura da linha (de 0 a 1), com o texto em
- *   pé. line: a linha do trecho, quando quem chama já sabe (as palavras do OCR); sem ela, a linha sai da altura
+ *   posição de cada caractere na ordem da leitura (xs: str.length + 1 valores, de 0 a 1) e a altura da linha (de 0 a 1).
+ *   line: a linha do trecho, quando quem chama já sabe (as palavras do OCR); sem ela, a linha sai da altura
  * @param {{width: number, height: number}} size tamanho da página (qualquer unidade), para medir os espaços
  * @returns {Array<{type: string, value: string, rect: {x0: number, y0: number, x1: number, y1: number}}>}
  */
-export function findInPieces(pieces, { width, height }) {
+export function findInPieces(pieces, size) {
+  const back = (piece) => piece.xs.at(-1) < piece.xs[0];
+  const turn = ({ y0, y1, ...rest }) => ({ ...rest, y0: 1 - y1, y1: 1 - y0 });
+  return [
+    ...findInLines(pieces.filter((piece) => !back(piece)), size),
+    ...findInLines(pieces.filter(back).map((piece) => turn({ ...piece, xs: piece.xs.map((x) => 1 - x) })), size)
+      .map((found) => ({ ...found, rect: turn({ ...found.rect, x0: 1 - found.rect.x1, x1: 1 - found.rect.x0 }) })),
+  ];
+}
+
+// Os trechos de um sentido só, com xs crescente.
+function findInLines(pieces, { width, height }) {
   const lines = [];
   const sorted = pieces.filter((piece) => piece.str).sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1) || a.xs[0] - b.xs[0]);
   for (const piece of sorted) {
