@@ -143,10 +143,6 @@ function sameAddress(before, after, gap) {
   if (SIGN_FIRST.test(after) && /[\p{L}\p{N}]$/u.test(before)) return true;
   if (SIGN_LAST.test(before) && /^[\p{L}\p{N}]/u.test(after)) return true;
   if (/^\.\p{L}/u.test(after) && endsAsAddress(`x${after}`)) return true;
-  // O "@" lido como uma maiúscula colada no nome ("amarildoG" e "exemplo.com"), e o endereço partido depois do ponto.
-  if (/\p{Ll}\p{Lu}$/u.test(before) && /^[\p{Ll}\p{N}]/u.test(after) && endsAsAddress(trimEnd(after))) return true;
-  // ("anaGexemplo." e "com"). Aqui, só com sinal de "@" lido antes: "etc. com" e "casa. com" são texto comum.
-  if (/(?:[@&©®]|[\p{Ll}\p{N}](?:\p{Lu}|\())[^@]*\.$/u.test(before) && /^\p{Ll}{2,6}(?:\.\p{Ll}{2})?$/u.test(trimEnd(after)) && endsAsAddress(trimEnd(before + after))) return true;
   return gap < 0.27 && (/[\p{L}\p{N}][._,-]$/u.test(before) || /^[._-][\p{L}\p{N}]/u.test(after));
 }
 

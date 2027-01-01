@@ -272,23 +272,14 @@ test('texto lido por OCR: dois endereços separados por barra ou dois-pontos sã
   for (const other of ['exemplo.com/ajuda', 'www.exemplo.com/outro.com', 'http://exemplo.com/outro.com']) assert.deepEqual(inOcr([other]), [], other);
 });
 
-test('texto lido por OCR: o endereço partido no "@" mal lido ou no último ponto é coberto inteiro', () => {
+test('texto lido por OCR: texto corrido não vira endereço, e o e-mail já achado nunca perde letras', () => {
   for (const gap of GAPS) {
-    for (const words of [['amarildoG', 'exemplo.com'], ['anaGexemplo.', 'com'], ['ana(Dexemplo.', 'com.br'], ['contato&exemplo.', 'com.br']]) {
-      const line = spaced(gap, ['Enviar', ...words, 'hoje']);
-      const found = findInPieces(line, SQUARE, { ocr: true });
-      assert.deepEqual(names(found), [`site:${words.join('')}`], `${words} ${gap}`);
-      assert.ok(spans(found[0], line, 1, 2), `${words} ${gap}`);
-    }
     // Com o espaço comum, texto corrido fica de fora.
     if (gap >= 0.3) for (const words of [['papel,', 'etc.', 'com', 'ele'], ['Foi', 'para', 'casa.', 'com', 'ela'], ['no', 'site', 'exemplo.com']]) {
       assert.deepEqual(names(findInPieces(spaced(gap, words), SQUARE, { ocr: true })), words.at(-1) === 'exemplo.com' ? ['site:exemplo.com'] : [], `${words} ${gap}`);
     }
-    for (const words of [['ana@exemplo.', 'com'], ['ana@exemplo.', 'com.br']]) {
-      const line = spaced(gap, ['Enviar', ...words, 'hoje']);
-      const found = findInPieces(line, SQUARE, { ocr: true });
-      assert.deepEqual(found.map(({ value }) => value), [words.join('')], `${words} ${gap}`);
-      assert.ok(spans(found[0], line, 1, 2), `${words} ${gap}`);
+    for (const before of ['EaD', 'PcD', 'PhD']) for (const site of ['www.exemplo.com.br', 'https://exemplo.com.br']) {
+      assert.deepEqual(names(findInPieces(spaced(gap, [before, site]), SQUARE, { ocr: true })), [], `${before} ${site} ${gap}`);
     }
     // O e-mail já achado nunca perde letras quando o endereço cresce.
     const line = ocrLine(['joao.1.'], ['234@exemplo.com', gap], ['.br', gap]);
