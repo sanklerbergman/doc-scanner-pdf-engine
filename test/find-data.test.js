@@ -284,6 +284,12 @@ test('texto lido por OCR: o endereço partido no "@" mal lido ou no último pont
     if (gap >= 0.3) for (const words of [['papel,', 'etc.', 'com', 'ele'], ['Foi', 'para', 'casa.', 'com', 'ela'], ['no', 'site', 'exemplo.com']]) {
       assert.deepEqual(names(findInPieces(spaced(gap, words), SQUARE, { ocr: true })), words.at(-1) === 'exemplo.com' ? ['site:exemplo.com'] : [], `${words} ${gap}`);
     }
+    for (const words of [['ana@exemplo.', 'com'], ['ana@exemplo.', 'com.br']]) {
+      const line = spaced(gap, ['Enviar', ...words, 'hoje']);
+      const found = findInPieces(line, SQUARE, { ocr: true });
+      assert.deepEqual(found.map(({ value }) => value), [words.join('')], `${words} ${gap}`);
+      assert.ok(spans(found[0], line, 1, 2), `${words} ${gap}`);
+    }
     // O e-mail já achado nunca perde letras quando o endereço cresce.
     const line = ocrLine(['joao.1.'], ['234@exemplo.com', gap], ['.br', gap]);
     const [only, ...rest] = findInPieces(line, SQUARE, { ocr: true });
