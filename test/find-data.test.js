@@ -252,9 +252,48 @@ test('texto lido por OCR: o site partido pela leitura ("http://", "www.") contin
   }
 });
 
+test('dado depois de um número e da pontuação em trechos separados: continua sugerido, com e sem a leitura do OCR', () => {
+  for (const gap of GAPS) for (const ocr of [false, true]) {
+    for (const [words, expected] of [
+      [['529.982.247-25', '/', '111.444.777-35'], ['cpf:529.982.247-25', 'cpf:111.444.777-35']], [['45', '-', '01310-100'], ['cep:01310-100']],
+      [['91234-5678', '/', '91234-9999'], ['telefone:91234-5678', 'telefone:91234-9999']], [['Item 3', '.', '529.982.247-25'], ['cpf:529.982.247-25']],
+    ]) {
+      const line = ocrLine([words[0]], [words[1], 0], [words[2], gap]);
+      assert.deepEqual(names(findInPieces(line, SQUARE, { ocr })), expected, `${JSON.stringify(words)} ${gap} ${ocr}`);
+    }
+  }
+});
+
+test('texto lido por OCR: dois endereços separados por barra ou dois-pontos são dois', () => {
+  for (const sign of ['/', ':']) {
+    assert.deepEqual(names(inOcr([`anaGexemplo.com${sign}betoGexemplo.com`])), ['site:anaGexemplo.com', 'site:betoGexemplo.com']);
+    assert.deepEqual(names(inOcr([`E-mail:anaGexemplo.com${sign}betoGexemplo.com`])), ['site:anaGexemplo.com', 'site:betoGexemplo.com']);
+  }
+  for (const other of ['exemplo.com/ajuda', 'www.exemplo.com/outro.com', 'http://exemplo.com/outro.com']) assert.deepEqual(inOcr([other]), [], other);
+});
+
+test('texto lido por OCR: o endereço partido no "@" mal lido ou no último ponto é coberto inteiro', () => {
+  for (const gap of GAPS) {
+    for (const words of [['amarildoG', 'exemplo.com'], ['anaGexemplo.', 'com'], ['ana(Dexemplo.', 'com.br'], ['contato&exemplo.', 'com.br']]) {
+      const line = spaced(gap, ['Enviar', ...words, 'hoje']);
+      const found = findInPieces(line, SQUARE, { ocr: true });
+      assert.deepEqual(names(found), [`site:${words.join('')}`], `${words} ${gap}`);
+      assert.ok(spans(found[0], line, 1, 2), `${words} ${gap}`);
+    }
+    // Com o espaço comum, texto corrido fica de fora.
+    if (gap >= 0.3) for (const words of [['papel,', 'etc.', 'com', 'ele'], ['Foi', 'para', 'casa.', 'com', 'ela'], ['no', 'site', 'exemplo.com']]) {
+      assert.deepEqual(names(findInPieces(spaced(gap, words), SQUARE, { ocr: true })), words.at(-1) === 'exemplo.com' ? ['site:exemplo.com'] : [], `${words} ${gap}`);
+    }
+    // O e-mail já achado nunca perde letras quando o endereço cresce.
+    const line = ocrLine(['joao.1.'], ['234@exemplo.com', gap], ['.br', gap]);
+    const [only, ...rest] = findInPieces(line, SQUARE, { ocr: true });
+    assert.ok(!rest.length && spans(only, line, 0, 2), `${only?.value} ${gap}`);
+  }
+});
+
 test('texto lido por OCR: a busca de endereços leva um tempo que cresce em linha reta', () => {
   const time = (text) => { const start = performance.now(); findAddresses(text); return performance.now() - start; };
-  for (const text of ['!'.repeat(60000) + 'a', ':'.repeat(60000) + 'a.com', ','.repeat(60000) + 'a.com', 'a,'.repeat(30000) + 'a.com', 'a.'.repeat(30000) + 'b.com']) {
+  for (const text of ['!'.repeat(60000) + 'a', ':'.repeat(60000) + 'a.com', ','.repeat(60000) + 'a.com', 'a,'.repeat(30000) + 'a.com', 'a.'.repeat(30000) + 'b.com', 'a.com/'.repeat(10000) + 'b.com', 'www.a.com/'.repeat(6000) + 'b.com', '/'.repeat(60000) + 'a.com']) {
     time(text.slice(0, 100));
     assert.ok(time(text) < 300, `${text.slice(0, 4)}...: ${time(text).toFixed(0)} ms`);
   }

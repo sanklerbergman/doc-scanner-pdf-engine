@@ -120,6 +120,8 @@ function trimEnd(text) {
 
 // Um e-mail com o "@" lido, com o nome antes dele.
 const EMAIL = new RegExp(PATTERNS.email.source, 'u');
+// Uma palavra que começa como site, ou tem um site dentro.
+const SITE = /(?:^|[^\p{L}\p{N}.])(?:w{2,4}[.,]|http)/iu;
 // O começo de um site partido pela leitura ("http://" e "exemplo.com", "www." e "exemplo.com.br").
 const SITE_START = /(?:^|[^\p{L}\p{N}])(?:https?:?\/*|w{2,4}[.,])$/iu;
 
@@ -141,6 +143,10 @@ function sameAddress(before, after, gap) {
   if (SIGN_FIRST.test(after) && /[\p{L}\p{N}]$/u.test(before)) return true;
   if (SIGN_LAST.test(before) && /^[\p{L}\p{N}]/u.test(after)) return true;
   if (/^\.\p{L}/u.test(after) && endsAsAddress(`x${after}`)) return true;
+  // O "@" lido como uma maiúscula colada no nome ("amarildoG" e "exemplo.com"), e o endereço partido depois do ponto.
+  if (/\p{Ll}\p{Lu}$/u.test(before) && /^[\p{Ll}\p{N}]/u.test(after) && endsAsAddress(trimEnd(after))) return true;
+  // ("anaGexemplo." e "com"). Aqui, só com sinal de "@" lido antes: "etc. com" e "casa. com" são texto comum.
+  if (/(?:[@&©®]|[\p{Ll}\p{N}](?:\p{Lu}|\())[^@]*\.$/u.test(before) && /^\p{Ll}{2,6}(?:\.\p{Ll}{2})?$/u.test(trimEnd(after)) && endsAsAddress(trimEnd(before + after))) return true;
   return gap < 0.27 && (/[\p{L}\p{N}][._,-]$/u.test(before) || /^[._-][\p{L}\p{N}]/u.test(after));
 }
 
@@ -160,8 +166,10 @@ export function findAddresses(text) {
     // A vírgula logo depois de um endereço o termina: dois endereços separados por vírgula são dois. (Só o fim da palavra
     // decide, para o tempo crescer em linha reta.)
     let from = 0;
-    for (const { index: comma } of raw.matchAll(/,/g)) {
-      if (comma > from && endsAsAddress(raw.slice(Math.max(from, comma - 16), comma))) {
+    // A barra e os dois-pontos só separam dois endereços: "exemplo.com/ajuda" e "www.exemplo.com/outro.com" são um site.
+    const last = endsAsAddress(trimEnd(raw)) && !SITE.test(raw);
+    for (const { 0: sign, index: comma } of raw.matchAll(/[,/:]/g)) {
+      if (comma > from && (sign === ',' || last) && endsAsAddress(raw.slice(Math.max(from, comma - 16), comma))) {
         add(raw.slice(from, comma), index + from);
         from = comma + 1;
       }
@@ -175,7 +183,7 @@ export function findAddresses(text) {
 // como site.
 function addressIn(raw) {
   const word = trimEnd(raw);
-  if (!endsAsAddress(word) || /(?:^|[^\p{L}\p{N}.])(?:w{2,4}[.,]|http)/iu.test(word)) return null;
+  if (!endsAsAddress(word) || SITE.test(word)) return null;
   const start = word.match(/^(?:.*[:/])?[^\p{L}\p{N}]*/u)[0].length; // "E-mail:" e o parêntese de fora
   return /\p{L}/u.test(word.slice(start).replace(NET_END, '')) ? { start, end: word.length } : null;
 }
@@ -224,7 +232,8 @@ function findInLines(pieces, { width, height }, { ocr = false }) {
     line.pieces.sort((a, b) => a.xs[0] - b.xs[0]);
     const cells = new Map(line.pieces.map((piece) => [piece, Array.from({ length: piece.str.length }, (_, i) => ({ piece, i }))]));
     // Texto da linha, com um espaço entre trechos afastados; map: de cada caractere para o trecho e a posição. joins: quando
-    // dois trechos afastados continuam juntos, pela palavra lida até ali (os trechos já juntos) e pelo trecho seguinte.
+    // dois trechos afastados continuam juntos, pela palavra lida até ali (os trechos já juntos), pelo trecho seguinte, pelo vão e
+    // pelo trecho anterior.
     const read = (joins, apart = true) => {
       let text = '';
       const map = [];
@@ -235,7 +244,7 @@ function findInLines(pieces, { width, height }, { ocr = false }) {
           const gap = (piece.xs[0] - previous.xs[previous.xs.length - 1]) * width;
           // Na linha do OCR, a altura é a das duas palavras: a da linha torta inteira vai além da altura das letras.
           const lineHeight = (line.id === undefined ? line.y1 - line.y0 : Math.max(piece.y1 - piece.y0, previous.y1 - previous.y0)) * height;
-          if ((gap > lineHeight * 0.2 || (previous.loose && (apart || /[a-z\d]$/.test(word) && /^\p{Lu}/u.test(piece.str)))) && !joins(word.slice(-64), piece.str, gap / lineHeight) && !/\s$/.test(text) && !/^\s/.test(piece.str)) {
+          if ((gap > lineHeight * 0.2 || (previous.loose && (apart || /[a-z\d]$/.test(word) && /^\p{Lu}/u.test(piece.str)))) && !joins(word.slice(-64), piece.str, gap / lineHeight, previous.str) && !/\s$/.test(text) && !/^\s/.test(piece.str)) {
             text += ' ';
             map.push(null);
             word = '';
@@ -250,7 +259,7 @@ function findInLines(pieces, { width, height }, { ocr = false }) {
     };
     // O OCR às vezes parte um número na pontuação ("123.456" e ".789-09"), com um vão entre as palavras: perto assim, número e
     // pontuação continuam juntos, sem espaço.
-    const near = (before, after, gap) => gap < 1.5 && (/\d$/.test(before) && /^[.\/-]\d/.test(after) || /\d[.\/-]$/.test(before) && /^\d/.test(after));
+    const near = (word, after, gap, before) => gap < 1.5 && (/\d$/.test(before) && /^[.\/-]\d/.test(after) || /\d[.\/-]$/.test(before) && /^\d/.test(after));
     const plain = read(near);
     const search = ({ text, map }) => findSensitive(text).map(({ type, start, end, value }) => ({ type, value, at: map.slice(start, end).filter(Boolean) }));
     let results = search(plain);
@@ -297,7 +306,8 @@ function withAddresses(results, { text, map }, order) {
     if (inside.length && at.every(({ piece }) => piece === at[0].piece)) continue;
     if (inside.some(({ at: cells }) => at.every((cell) => cells.includes(cell)))) continue;
     kept = kept.filter((found) => !inside.includes(found));
-    added.push({ type: inside.length ? 'email' : 'site', value: text.slice(start, end), at });
+    const all = [...new Set([...inside.flatMap(({ at: cells }) => cells), ...at])].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    added.push({ type: inside.length ? 'email' : 'site', value: all.map(({ piece, i }) => piece.str[i]).join(''), at: all });
   }
   return added.length ? [...kept, ...added].sort((a, b) => order.indexOf(a.at[0]) - order.indexOf(b.at[0])) : results;
 }
