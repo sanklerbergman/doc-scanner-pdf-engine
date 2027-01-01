@@ -260,6 +260,20 @@ test('texto lido por OCR: a busca de endereços leva um tempo que cresce em linh
   }
 });
 
+test('trecho marcado como inteiro (loose): a área do dado é o trecho todo, e o trecho seguinte não gruda nele', () => {
+  const size = { width: 1, height: 1 };
+  const made = (str, x0, x1, more) => ({ str, xs: Array.from({ length: str.length + 1 }, (_, i) => x0 + ((x1 - x0) * i) / str.length), y0: 0.1, y1: 0.12, ...more });
+  const line = (more) => [made('Nome do dono 529.982.247-25', 0.1, 0.6, more), made('Rua', 0.5, 0.55)];
+  const [found] = findInPieces(line({ loose: true }), size);
+  assert.equal(found.value, '529.982.247-25');
+  assert.ok(Math.abs(found.rect.x0 - 0.1) < 1e-9 && Math.abs(found.rect.x1 - 0.6) < 1e-9);
+  const back = findInPieces(line({ loose: true }).map((piece) => ({ ...piece, xs: piece.xs.map((x) => 1 - x) })), size);
+  assert.ok(Math.abs(back[0].rect.x0 - 0.4) < 1e-9 && Math.abs(back[0].rect.x1 - 0.9) < 1e-9);
+  // Sem a marca, só o dado.
+  const [usual] = findInPieces([made('Nome do dono 529.982.247-25', 0.1, 0.6)], size);
+  assert.ok(usual.rect.x0 > 0.3);
+});
+
 test('margem da tarja: cresce em volta, proporcional à altura, sem sair da página', () => {
   const rect = padRect({ x0: 0.5, y0: 0.1, x1: 0.6, y1: 0.12 }, { width: 1000, height: 1000 }, 0.5);
   assert.ok(Math.abs(rect.y0 - 0.09) < 1e-9 && Math.abs(rect.y1 - 0.13) < 1e-9 && Math.abs(rect.x0 - 0.49) < 1e-9);

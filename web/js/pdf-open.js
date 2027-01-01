@@ -188,12 +188,13 @@ export async function pdfTextBoxes(bytes, indices) {
  * @param {object} doc documento do pdf-reader
  * @param {number} index
  */
-export async function pdfPageTextItems(doc, index, options) {
+export async function pdfPageTextItems(doc, index, given) {
   // Camada oculta que não deu para separar: o texto do arquivo a traria. A página conta como escaneada, e o OCR lê a imagem.
   if (layersInDoubt(doc, index)) return { items: [], width: doc.pages[index].width, height: doc.pages[index].height };
   renderer ??= import('./pdf-render.js');
   try {
     const { pageTextItems, release } = await renderer;
+    const options = { ...given, exact: doc.usage?.exact !== false };
     const copy = visibleCopy(doc, index);
     if (!copy) return await pageTextItems(doc, ...previewOf(doc, index), options);
     try {

@@ -182,9 +182,10 @@ function addressIn(raw) {
 
 /**
  * Acha os dados no texto de uma página e devolve a área de cada um, para virar tarja.
- * @param {Array<{str: string, xs: number[], y0: number, y1: number, line?: number}>} pieces trechos de texto, com a
+ * @param {Array<{str: string, xs: number[], y0: number, y1: number, line?: number, loose?: boolean}>} pieces trechos de texto, com a
  *   posição de cada caractere na ordem da leitura (xs: str.length + 1 valores, de 0 a 1) e a altura da linha (de 0 a 1).
- *   line: a linha do trecho, quando quem chama já sabe (as palavras do OCR); sem ela, a linha sai da altura
+ *   line: a linha do trecho, quando quem chama já sabe (as palavras do OCR); sem ela, a linha sai da altura. loose: a
+ *   área de um dado dele é o trecho todo
  * @param {{width: number, height: number}} size tamanho da página (qualquer unidade), para medir os espaços
  * @param {{ocr?: boolean}} [options] ocr: o texto foi lido por OCR, e o endereço sem o "@" também vale (tipo site)
  * @returns {Array<{type: string, value: string, rect: {x0: number, y0: number, x1: number, y1: number}}>}
@@ -224,7 +225,7 @@ function findInLines(pieces, { width, height }, { ocr = false }) {
     const cells = new Map(line.pieces.map((piece) => [piece, Array.from({ length: piece.str.length }, (_, i) => ({ piece, i }))]));
     // Texto da linha, com um espaço entre trechos afastados; map: de cada caractere para o trecho e a posição. joins: quando
     // dois trechos afastados continuam juntos, pela palavra lida até ali (os trechos já juntos) e pelo trecho seguinte.
-    const read = (joins) => {
+    const read = (joins, apart = true) => {
       let text = '';
       const map = [];
       let previous = null;
@@ -234,7 +235,7 @@ function findInLines(pieces, { width, height }, { ocr = false }) {
           const gap = (piece.xs[0] - previous.xs[previous.xs.length - 1]) * width;
           // Na linha do OCR, a altura é a das duas palavras: a da linha torta inteira vai além da altura das letras.
           const lineHeight = (line.id === undefined ? line.y1 - line.y0 : Math.max(piece.y1 - piece.y0, previous.y1 - previous.y0)) * height;
-          if (gap > lineHeight * 0.2 && !joins(word.slice(-64), piece.str, gap / lineHeight) && !/\s$/.test(text) && !/^\s/.test(piece.str)) {
+          if ((gap > lineHeight * 0.2 || (previous.loose && (apart || /[a-z\d]$/.test(word) && /^\p{Lu}/u.test(piece.str)))) && !joins(word.slice(-64), piece.str, gap / lineHeight) && !/\s$/.test(text) && !/^\s/.test(piece.str)) {
             text += ' ';
             map.push(null);
             word = '';
@@ -249,19 +250,31 @@ function findInLines(pieces, { width, height }, { ocr = false }) {
     };
     // O OCR às vezes parte um número na pontuação ("123.456" e ".789-09"), com um vão entre as palavras: perto assim, número e
     // pontuação continuam juntos, sem espaço.
-    const plain = read((before, after, gap) => gap < 1.5 && (/\d$/.test(before) && /^[.\/-]\d/.test(after) || /\d[.\/-]$/.test(before) && /^\d/.test(after)));
-    let results = findSensitive(plain.text).map(({ type, start, end, value }) => ({ type, value, at: plain.map.slice(start, end).filter(Boolean) }));
+    const near = (before, after, gap) => gap < 1.5 && (/\d$/.test(before) && /^[.\/-]\d/.test(after) || /\d[.\/-]$/.test(before) && /^\d/.test(after));
+    const plain = read(near);
+    const search = ({ text, map }) => findSensitive(text).map(({ type, start, end, value }) => ({ type, value, at: map.slice(start, end).filter(Boolean) }));
+    let results = search(plain);
+    if (line.pieces.some((piece) => piece.loose)) results = withJoined(results, search(read(near, false)), plain.map);
     if (ocr) results = withAddresses(results, read(sameAddress), plain.map);
     for (const { type, value, at } of results) {
       let rect = null;
       for (const { piece, i } of at) {
-        const box = { x0: piece.xs[i], x1: piece.xs[i + 1], y0: piece.y0, y1: piece.y1 };
+        const box = { x0: piece.xs[piece.loose ? 0 : i], x1: piece.loose ? piece.xs.at(-1) : piece.xs[i + 1], y0: piece.y0, y1: piece.y1 };
         rect = rect ? { x0: Math.min(rect.x0, box.x0), y0: Math.min(rect.y0, box.y0), x1: Math.max(rect.x1, box.x1), y1: Math.max(rect.y1, box.y1) } : box;
       }
       if (rect) out.push({ type, value, rect });
     }
   }
   return out;
+}
+
+// Os dados de uma linha com os que só aparecem com os trechos juntos (joined). O dado que um deles contém inteiro dá lugar a ele.
+function withJoined(results, joined, order) {
+  const added = joined.filter(({ at }) => at.some(({ piece }) => piece !== at[0].piece)
+    && !results.some((found) => at.every((cell) => found.at.includes(cell))));
+  if (!added.length) return results;
+  const kept = results.filter(({ at }) => !added.some((found) => at.every((cell) => found.at.includes(cell))));
+  return [...kept, ...added].sort((a, b) => order.indexOf(a.at[0]) - order.indexOf(b.at[0]));
 }
 
 // Os dados de uma linha do OCR com os endereços dela. O e-mail com "@" fica como está, a não ser que a leitura o tenha partido

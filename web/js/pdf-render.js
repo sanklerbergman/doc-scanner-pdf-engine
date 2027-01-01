@@ -290,12 +290,171 @@ function tiltedBox(item, viewport, height) {
   return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), quad };
 }
 
+// ---------- A largura de cada trecho ----------
+// Quando o documento pede (exact), a largura sai das letras, pelos comandos do desenho.
+
+// Como o PDF.js trata cada caractere.
+const CATEGORY = /^(\s)|(\p{Mn})|(\p{Cf})$/u;
+
+/**
+ * Cada letra do conteúdo da página, na ordem em que foi escrita: text, onde começa (from) e onde termina (to), na medida da
+ * página, axis, para onde a linha anda, com o tamanho da letra, e exact, se a largura do trecho dela sai das letras.
+ */
+function drawnLetters({ fnArray, argsArray }, page) {
+  const { OPS } = pdfjs;
+  const [left, bottom, right, top] = page.view;
+  const out = [];
+  let now = { ctm: [1, 0, 0, 1, 0, 0], text: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0, font: null, size: 0, letter: 0, word: 0, scale: 1, leading: 0, rise: 0 };
+  const stack = [];
+  const groups = [];
+  const line = (x, y) => { now.x = now.lineX += x; now.y = now.lineY += y; };
+  const setFont = ([name, size]) => { now.font = page.commonObjs.has(name) ? page.commonObjs.get(name) : null; now.size = size; };
+  const show = (glyphs) => {
+    if (!now.font || groups.includes(true)) return;
+    const vertical = !!now.font.vertical;
+    const unit = (now.font.fontMatrix?.[0] ?? 0.001) * now.size;
+    const move = (step) => { if (vertical) now.y += step; else now.x += step * now.scale; };
+    const matrix = by(now.ctm, now.text);
+    const place = () => [matrix[0] * now.x + matrix[2] * (now.y + now.rise) + matrix[4], matrix[1] * now.x + matrix[3] * (now.y + now.rise) + matrix[5]];
+    const axis = [matrix[0] * now.size * now.scale, matrix[1] * now.size * now.scale];
+    let before = null; // o que veio antes de um ajuste: uma letra lida, uma pulada ou nada
+    for (const glyph of glyphs) {
+      if (typeof glyph === 'number') {
+        if (glyph && before !== 'skipped') move((before ? 0 : now.letter) - (glyph / 1000) * now.size);
+        if (glyph) before = null;
+        continue;
+      }
+      const text = glyph.unicode ?? '';
+      const [, space, accent, mark] = CATEGORY.exec(text) ?? [];
+      before = 'skipped';
+      if (mark) continue;
+      const advance = accent ? 0 : (vertical ? glyph.vmetric?.[0] ?? -glyph.width : glyph.width) * unit;
+      const from = place();
+      move(advance);
+      if (!space) {
+        // O PDF.js pula a letra que está fora da página.
+        const [x, y] = from;
+        if (!accent && (vertical ? x < left || x > right || y + advance < bottom || y > top : x + advance < left || x > right || y < bottom || y > top)) continue;
+        out.push({ text, from, to: place(), axis, scale: Math.abs(now.scale), exact: !vertical && unit * now.scale < 0 });
+      }
+      before = 'read';
+      move(now.letter + (glyph.originalCharCode === 32 ? (vertical ? -now.word : now.word) : 0));
+    }
+  };
+  for (const [i, fn] of fnArray.entries()) {
+    const args = argsArray[i];
+    if (fn === OPS.beginAnnotation) break; // o texto da página acabou
+    if (fn === OPS.save) stack.push({ ...now });
+    else if (fn === OPS.restore || fn === OPS.paintFormXObjectEnd) now = stack.pop() ?? now;
+    else if (fn === OPS.transform) now.ctm = by(now.ctm, args);
+    else if (fn === OPS.beginGroup) groups.push(!!args[0]?.smask); // o de uma máscara não é texto da página
+    else if (fn === OPS.endGroup) groups.pop();
+    else if (fn === OPS.paintFormXObjectBegin) { stack.push({ ...now }); if (args[0]) now.ctm = by(now.ctm, args[0]); }
+    else if (fn === OPS.beginText) Object.assign(now, { text: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0 });
+    else if (fn === OPS.setTextMatrix) Object.assign(now, { text: args[0], x: 0, y: 0, lineX: 0, lineY: 0 });
+    else if (fn === OPS.moveText) line(args[0], args[1]);
+    else if (fn === OPS.setLeadingMoveText) { now.leading = args[1]; line(args[0], args[1]); }
+    else if (fn === OPS.setLeading) now.leading = -args[0];
+    else if (fn === OPS.nextLine) line(0, now.leading);
+    else if (fn === OPS.setCharSpacing) now.letter = args[0];
+    else if (fn === OPS.setWordSpacing) now.word = args[0];
+    else if (fn === OPS.setHScale) now.scale = args[0] / 100;
+    else if (fn === OPS.setTextRise) now.rise = args[0];
+    else if (fn === OPS.setFont) setFont(args);
+    else if (fn === OPS.setGState) for (const [key, value] of args[0]) { if (key === 'Font') setFont(value); }
+    else if (fn === OPS.showText) show(args[0]);
+  }
+  return out;
+}
+
+// Os comandos do desenho da página, com as fontes deles já entregues: no navegador, elas chegam depois dos comandos.
+async function drawingOf(page) {
+  const { OPS } = pdfjs;
+  const list = await page.getOperatorList();
+  const names = new Set();
+  for (const [i, fn] of list.fnArray.entries()) {
+    const args = list.argsArray[i];
+    if (fn === OPS.setFont) names.add(args[0]);
+    else if (fn === OPS.setGState) for (const [key, value] of args[0]) if (key === 'Font') names.add(value[0]);
+  }
+  const missing = [...names].filter((name) => name && !page.commonObjs.has(name));
+  if (missing.length) {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(resolve, CHECK); });
+    await Promise.race([late, Promise.all(missing.map((name) => new Promise((resolve) => { page.commonObjs.get(name, resolve); })))]);
+    clearTimeout(timer);
+  }
+  return list;
+}
+
+const AHEAD = 5000; // até onde procurar, nas letras, o começo de um trecho
+const NEAR = 0.01; // os comandos do desenho vêm com menos casas
+const WORD_CAP = 0.6; // folgas máximas dentro de um trecho, em tamanhos da letra
+const CHAR_CAP = 0.102;
+const bare = (text) => text.normalize('NFKD').replace(/\s+/g, '');
+const sorted = (text) => [...text].sort().join('');
+const near = (a, b, far) => Math.abs(a[0] - b[0]) <= far && Math.abs(a[1] - b[1]) <= far;
+
+const toward = ([x, y]) => { const size = Math.hypot(x, y) || 1; return [x / size, y / size]; };
+
+// A largura do trecho nas letras de i até end, ao longo da linha, ou null se ela não é certa.
+function widthOf(item, letters, i, end) {
+  const { from, axis } = letters[i];
+  const size = Math.hypot(...axis);
+  if (!size || letters.slice(i, end).some((each) => !near(toward(each.axis), toward(axis), 1e-3))) return null;
+  const along = ([x, y]) => Math.abs(((x - from[0]) * axis[0] + (y - from[1]) * axis[1]) / size);
+  let width = 0;
+  for (let k = i; k < end; k++) width = Math.max(width, along(letters[k].to));
+  if (!/^\s|\s$/.test(item.str)) return width;
+  // Com espaço na ponta, o trecho vai até a letra seguinte.
+  const more = letters[end] ? along(letters[end].from) - width : -1;
+  return more >= 0 && more <= (WORD_CAP * size) / letters[end].scale + NEAR ? width + more : null;
+}
+
+/**
+ * Os trechos do PDF.js com a largura que eles têm na página. O trecho que não bate com as letras, ou que bate com mais de um
+ * lugar, fica com a maior largura que poderia ter, e loose: a área dele vale inteira.
+ */
+function measured(items, letters) {
+  const total = (list, of) => list.reduce((sum, each) => sum + bare(of(each)).length, 0);
+  if (!letters.some(({ exact }) => exact) && total(letters, (each) => each.text) >= total(items, (each) => each.str ?? '')) return items;
+  const narrow = letters.reduce((least, { scale }) => (scale ? Math.min(least, scale) : least), 1);
+  let next = 0;
+  return items.map((item) => {
+    const text = bare(item.str ?? '');
+    if (!text) return item;
+    const order = sorted(text);
+    const axis = item.transform.slice(0, 2);
+    const size = Math.hypot(...axis);
+    const found = [];
+    for (let i = next; i < letters.length && i < next + AHEAD; i++) {
+      if (!near(letters[i].from, item.transform.slice(4), NEAR) || !near(letters[i].axis, axis, size * 1e-3)) continue;
+      let read = '';
+      let end = i;
+      while (end < letters.length && read.length < text.length) read += bare(letters[end++].text);
+      if (sorted(read) === order) found.push({ i, end });
+    }
+    if (found.length) {
+      next = found[0].end;
+      if (!found.some(({ i, end }) => letters.slice(i, end).some(({ exact }) => exact))) return item;
+      const widths = found.map(({ i, end }) => widthOf(item, letters, i, end));
+      if (!widths.includes(null) && Math.max(...widths) - Math.min(...widths) <= NEAR) return { ...item, width: widths[0] };
+    }
+    const height = item.height || Math.hypot(item.transform[2], item.transform[3]);
+    const most = Math.max(height, size / narrow);
+    const spaces = item.str.split(/\s/).length - 1;
+    return { ...item, width: item.width + 2 * most * (spaces * WORD_CAP + item.str.length * CHAR_CAP), loose: true };
+  });
+}
+
 /**
  * Texto de uma página de um PDF aberto no app, para a busca de dados a tarjar: cada trecho com a caixa (de 0 a 1,
  * com o /Rotate do próprio PDF, sem o giro feito no app) e a família da fonte, para estimar onde fica cada letra.
  * @param {object} key identifica o PDF (o documento do pdf-reader)
- * @returns {Promise<{items: Array<{str: string, x0: number, y0: number, x1: number, y1: number, family: string}>,
- *   width: number, height: number}>}
+ * @param {{fonts?: boolean, exact?: boolean}} [options] fonts: com o nome da fonte; exact: confere a largura de cada trecho com
+ *   as letras desenhadas, o que pede os comandos do desenho da página
+ * @returns {Promise<{items: Array<{str: string, x0: number, y0: number, x1: number, y1: number, family: string, loose?: boolean}>,
+ *   width: number, height: number}>} loose: a área do trecho vale inteira
  */
 export function pageTextItems(key, bytes, index, options = {}) {
   startWorker();
@@ -306,13 +465,16 @@ export function pageTextItems(key, bytes, index, options = {}) {
   return job;
 }
 
-async function readTextItems(key, bytes, index, { fonts = false }) {
+async function readTextItems(key, bytes, index, { fonts = false, exact = false }) {
   const doc = await load(key, bytes);
   const page = await doc.getPage(index + 1);
   try {
     const viewport = page.getViewport({ scale: 1 });
-    const { items, styles } = await page.getTextContent();
-    if (fonts && items.some((item) => item.str?.trim() && item.fontName && !page.commonObjs.has(item.fontName))) {
+    const { items: read, styles } = await page.getTextContent();
+    const some = read.some((item) => item.str?.trim());
+    let items = read;
+    if (exact && some) items = measured(read, drawnLetters(await oneAtATime(() => whileAnswering(() => drawingOf(page))), page));
+    else if (fonts && read.some((item) => item.str?.trim() && item.fontName && !page.commonObjs.has(item.fontName))) {
       await oneAtATime(() => page.getOperatorList());
     }
     const fontNameOf = (id) => (id && page.commonObjs.has(id) ? page.commonObjs.get(id)?.name ?? '' : '');
@@ -322,6 +484,7 @@ async function readTextItems(key, bytes, index, { fonts = false }) {
       items: items.filter((item) => item.str?.trim()).map((item) => ({
         str: item.str, ...itemBox(item, viewport),
         family: styles[item.fontName]?.fontFamily ?? 'sans-serif',
+        ...(item.loose ? { loose: true } : {}),
         ...(fonts ? { font: fontNameOf(item.fontName) } : {}),
       })),
     };

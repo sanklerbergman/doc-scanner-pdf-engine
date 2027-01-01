@@ -479,6 +479,24 @@ export function textPieces(data, from, to) {
   return out;
 }
 
+// O número dos operandos de um Tf, sem contar o nome da fonte; NaN se não há um só.
+function sizeIn(data, from, to) {
+  const out = [];
+  let i = from;
+  while (i < to) {
+    const b = data[i];
+    if (b === 0x25) while (i < to && data[i] !== 10 && data[i] !== 13) i++;
+    else if (KIND[b] === 4) {
+      out.push(numberAt(data, i));
+      while (i < to && KIND[data[i]] === 4) i++;
+    } else {
+      i++;
+      if (b === 0x2f) while (i < to && !isSpace(data[i]) && !isDelimiter(data[i])) i++;
+    }
+  }
+  return out.length === 1 ? out[0] : NaN;
+}
+
 const SHOWS = new Set(['Tj', 'TJ', "'", '"']);
 const CALLS = { Do: 'XObject', Tf: 'Font', gs: 'ExtGState', cs: 'ColorSpace', CS: 'ColorSpace', scn: 'Pattern', SCN: 'Pattern', sh: 'Shading' };
 
@@ -486,11 +504,13 @@ const CALLS = { Do: 'XObject', Tf: 'Font', gs: 'ExtGState', cs: 'ColorSpace', CS
  * Os nomes de recursos que um conteúdo chama, por lista.
  * @param {Uint8Array} data o conteúdo já descompactado
  * @returns {Record<string, Set<string>> & {letters: Map<string, Set<number>>}} letters: por fonte, os códigos de um byte
- *   dos textos escritos com ela ('' quando a fonte não foi escolhida neste conteúdo)
+ *   dos textos escritos com ela ('' quando a fonte não foi escolhida neste conteúdo); exact: o texto pede a medida pelas letras
+ *   (pageTextItems, em pdf-render.js)
  */
 export function contentNames(data) {
   const used = Object.fromEntries(CATEGORIES.map((key) => [key, new Set()]));
   Object.defineProperty(used, 'letters', { value: new Map() }); // não é uma lista de recursos: fora da contagem
+  Object.defineProperty(used, 'exact', { value: false, writable: true });
   let font = '';
   const stack = [];
   readContent(data, (op, names, _, at, from) => {
@@ -501,6 +521,9 @@ export function contentNames(data) {
       const codes = used.letters.get(font);
       for (const piece of textPieces(data, from, at)) if (typeof piece !== 'number') for (const code of piece) codes.add(code);
       return;
+    }
+    if (op === 'Tf') {
+      if (!(sizeIn(data, from, at) > 0)) used.exact = true;
     }
     if (!names.length) return;
     if (op === 'Tf') font = names.at(-1);
@@ -829,7 +852,8 @@ export async function prepareUsage(doc) {
   const { maxDecoded = MAX_DECODED, maxContents = MAX_CONTENTS } = doc.limits;
   const budget = { left: maxDecoded };
   // streams: bytes do conteúdo → nomes, ou null se não deu para ler; drawn: por página, os streams que ela desenha
-  const usage = { pages: [], streams: new Map(), drawn: [], texts: new Texts() };
+  // exact: o texto de alguma página pode pedir a medida pelas letras (contentNames)
+  const usage = { pages: [], streams: new Map(), drawn: [], texts: new Texts(), exact: false };
   const breathe = breather();
   doc.usage = usage;
   doc.unreadable = new Set();
@@ -840,10 +864,11 @@ export async function prepareUsage(doc) {
     if (kind !== null) {
       for (const texts of [usage.texts, ...(doc.limits.known ?? [])]) {
         const names = texts.find(stream.data, kind);
-        if (names) return names;
+        if (names) { usage.exact ||= names.exact; return names; }
       }
     }
     const names = await readNew(streams);
+    usage.exact ||= names?.exact ?? true;
     if (names && kind !== null) usage.texts.add(stream.data, kind, names);
     return names;
   };
@@ -857,7 +882,9 @@ export async function prepareUsage(doc) {
       throw err;
     }
   };
-  const { queue, form, use, step, startPage } = walker(doc, { role() {}, use() {}, failed() {} });
+  const { queue, form, use, step, startPage } = walker(doc, {
+    role(value, role) { if (role === 'state' && value.has('Font')) usage.exact = true; }, use() {}, failed() {},
+  });
   for (const [index, page] of doc.pages.entries()) {
     await breathe();
     const names = await read(pageContents(doc, index));
@@ -870,6 +897,7 @@ export async function prepareUsage(doc) {
       const stream = current(doc, original);
       if (!usage.streams.has(stream.data)) {
         usage.streams.set(stream.data, usage.streams.size < maxContents ? await read([stream]) : null);
+        if (!usage.streams.get(stream.data)) usage.exact = true;
       }
       step(original, resources, usage.streams.get(stream.data));
     }

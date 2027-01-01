@@ -1080,7 +1080,7 @@ async function coverBase(page, keep = true, original = false, extra = []) {
       const text = await tools.pdfPageTextItems(page.doc, page.index).catch(() => null);
       canvas = drawn.canvas;
       letters = shownLetters(text?.items ?? [], page.rotation, redactions);
-      uncertain = !drawn.real || !!drawn.missing || !text; // sem ver tudo, o que uma edição pega vale como tapado
+      uncertain = !drawn.real || !!drawn.missing || !text || text.items.some((item) => item.loose); // sem ver tudo, o que uma edição pega vale como tapado
       smooth = !text?.items.length;
     }
     paintRedactions(canvas.getContext('2d'), redactions, canvas.width, canvas.height);
@@ -3580,7 +3580,7 @@ async function findInPdfPage(page, startEngine, byOcr) {
   const tools = await loadPdfTools();
   const { items, width, height } = await tools.pdfPageTextItems(page.doc, page.index);
   if (!items.length) return findInScannedPage(page, startEngine, byOcr, { width, height });
-  const pieces = items.map((item) => ({ str: item.str, xs: charPositions(item.str, ...readingSpan(item), item.family), y0: item.y0, y1: item.y1 }));
+  const pieces = items.map((item) => ({ str: item.str, xs: charPositions(item.str, ...readingSpan(item), item.family), y0: item.y0, y1: item.y1, ...(item.loose ? { loose: true } : {}) }));
   // A posição de cada letra é estimada: a tarja ganha uma margem maior.
   return findInPieces(pieces, { width, height })
     .map((found) => ({ ...found, rect: toRotatedRects([padRect(found.rect, { width, height }, 0.3)], page.rotation)[0] }))
