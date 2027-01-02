@@ -151,10 +151,15 @@ test('procurar dados: o CPF sobre um fundo repetido e cortado na borda é achado
 });
 
 test('aviso do "Copiar texto" no celular: a altura maior da dica entra no toque, fica com o aviso e sai ao trocar de tela', async () => {
-  // A altura cabe quatro linhas (a letra tem 0.875rem; a linha, 1.55) e é fixa; a tela baixa e as outras dicas não mudam.
+  // No celular em pé a dica já reserva as linhas antes do arrasto (#93). A letra tem 14px e a linha, 1.55.
   const css = readFileSync(new URL('../web/css/style.css', import.meta.url), 'utf8');
-  const [, tall] = /@media \(max-width: 599px\) and \(min-height: 481px\) \{\s*\.viewer-hint\.tall \{ height: ([\d.]+)em; \}\s*\}/.exec(css) ?? [];
-  assert.ok(tall * 14 >= 9 + 4 * 14 * 1.55, `altura: ${tall}`);
+  const [, mobile] = /@media \(max-width: 599px\) and \(min-height: 481px\) \{([\s\S]*?)\n\}/.exec(css) ?? [];
+  const [, normal] = /\.viewer-hint \{ height: ([\d.]+)em; flex: none;/.exec(mobile) ?? [];
+  const [, tall] = /\.viewer-hint\.tall \{ height: ([\d.]+)em;/.exec(mobile) ?? [];
+  assert.ok(normal * 14 >= 9 + 4 * 14 * 1.55, `Editar e Tarjar: ${normal}`);
+  assert.ok(tall * 14 >= 9 + 6 * 14 * 1.55, `Copiar texto: ${tall}`);
+  // Deitado, quem rola é a tela cheia. A dica não pode encolher para dar espaço aos botões.
+  assert.match(css, /@media \(max-height: 480px\) \{[\s\S]*?\.viewer-hint \{ flex: none; height: auto;/);
   assert.match(css, /^\.viewer-hint \{[^}]* height: 3\.8em; overflow: hidden;/m);
   assert.equal(css.match(/\.viewer-hint\.tall/g).length, 1);
   const hint = app.find('#viewer-hint');
