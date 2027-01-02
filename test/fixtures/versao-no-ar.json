@@ -1,5 +1,5 @@
 {
-  "version": "5.13.15",
+  "version": "5.13.16",
   "opening": ["all-pages-text.js","all-pages.js","app.js","camera.js","clear-area.js","config.js","controls.js","covered.js","drawn-page.js","edit-marks.js","edit-media.js","edit-nudge.js","edit-shapes.js","edit-text.js","edit-types.js","edits.js","filters.js","find-data.js","fonts.js","geometry.js","i18n.js","icc.js","image-source.js","imaging.js","inflate.js","jpeg-clean.js","keyboard-panel.js","md5.js","ocr-layer.js","ocr-plan.js","page-clean.js","page-cover.js","page-text.js","page-zoom.js","pdf.js","pending-notes.js","pix.js","ranges.js","redact.js","reorder.js","replace-text.js","rubric.js","stamp.js","suggest-name.js","viewer.js","watermark.js"],
   "modules": {
     "all-pages-text.js": {"exports":[],"imports":{"all-pages.js":["addAllPagesOption","spotGrid"],"edit-text.js":["NUMBER_FORMATS","allPagesText","droppedMessage","winAnsiText"],"i18n.js":["t"]},"lazy":{}},
@@ -29,7 +29,7 @@
     "fax-rows.js": {"exports":["faxEnd"],"imports":{},"lazy":{}},
     "filter-worker.js": {"exports":[],"imports":{"filters.js":["applyFilter"]},"lazy":{}},
     "filters.js": {"exports":["applyFilter"],"imports":{},"lazy":{}},
-    "find-data.js": {"exports":["TYPE_LABELS","findInPieces","findSensitive","padRect","validCnpj","validCpf","validLuhn"],"imports":{"i18n.js":["t"]},"lazy":{}},
+    "find-data.js": {"exports":["TYPE_LABELS","findAddresses","findInPieces","findSensitive","padRect","validCnpj","validCpf","validLuhn"],"imports":{"i18n.js":["t"]},"lazy":{}},
     "font-boxes.js": {"exports":["MAC_ENCODING","STANDARD_ENCODING","STANDARD_NAMES","codeWidth","glyphCode","readFont","winAnsiChar","winAnsiName"],"imports":{"fonts.js":["pdfFont","textWidth"]},"lazy":{}},
     "fonts.js": {"exports":["EXTRA_FONTS","isExtraFont","loadDisplayFont","loadExtraFontBytes","pdfFont","textWidth","winAnsiCode"],"imports":{"inflate.js":["inflate"]},"lazy":{}},
     "form-panel.js": {"exports":["setupFill"],"imports":{"edit-text.js":["droppedMessage","winAnsiText"],"i18n.js":["t"],"keyboard-panel.js":["followKeyboard"],"pdf-form.js":["counterText","formatTyped","inputHints","optionLabels","requiredEmpty"],"redact.js":["toRotatedRects"]},"lazy":{}},
