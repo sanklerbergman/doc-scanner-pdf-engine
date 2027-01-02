@@ -779,7 +779,9 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
 /* No celular, os avisos do "Copiar texto" passam de duas linhas. A altura maior, também fixa, entra ao tocar no botão e fica
    até trocar de tela (js/viewer.js): quando o aviso chega, no meio de um arrasto ou não, a foto não muda de tamanho. */
 @media (max-width: 599px) and (min-height: 481px) {
-  .viewer-hint.tall { height: 7em; }
+  /* Quatro linhas para Editar e Tarjar, seis para a leitura da imagem. O espaço já fica reservado antes do arrasto. */
+  .viewer-hint { height: 7em; flex: none; }
+  .viewer-hint.tall { height: 10em; }
 }
 .viewer-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; padding: 8px 12px 14px; background: var(--surface); }
 .viewer-actions .btn { flex: 1 1 140px; max-width: 260px; }
@@ -797,7 +799,7 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
   .viewer .edit-note { padding: 2px 8px; font-size: 0.75rem; line-height: 1.3; }
   .edit-note:not([hidden]) ~ .viewer-frame { height: max(60dvh - 37px, 150px); min-height: max(60dvh - 37px, 150px); }
   #redact-note:not([hidden]) ~ #redact-text-panel .text-input { height: 44px; min-height: 44px; padding-block: 8px; } /* o painel não cobre o aviso */
-  .viewer-hint { height: auto; max-height: none; padding: 4px 12px; font-size: 0.8125rem; line-height: 1.4; }
+  .viewer-hint { flex: none; height: auto; max-height: none; padding: 4px 12px; font-size: 0.8125rem; line-height: 1.4; }
   .viewer-hint:empty { display: none; }
   .viewer-actions, .redact-options {
     flex-wrap: nowrap; justify-content: flex-start; overflow-x: auto; overscroll-behavior-x: contain;
@@ -806,7 +808,8 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
   .viewer-actions > :first-child { margin-left: auto; }
   .viewer-actions > :last-child { margin-right: auto; }
   .viewer-actions .btn, .redact-options .btn { flex: none; max-width: none; white-space: nowrap; }
-  .redact-options { flex: none; padding: 0; }
+  .viewer-actions .redact-options { flex: none; flex-wrap: nowrap; padding: 0; }
+  .viewer-actions .redact-options .btn { flex: none; }
   .edit-tools { padding: 4px 8px; }
   .edit-tool { min-height: 44px; }
   .text-panel, .fill-panel { max-height: 70dvh; }
@@ -892,8 +895,8 @@ html:has(.viewer[open], .camera[open]) { overflow: hidden; }
 /* Ações: criar e desfazer à esquerda, sem borda; Cancelar e Aplicar à direita. No celular, as três sem borda numa
    fileira (Trocar texto, Nova tarja, Desfazer) e Cancelar e Aplicar na de baixo. */
 .redact-actions .btn-ghost, .edit-actions .btn-ghost { padding-inline: 10px; }
-@media (max-width: 560px) {
-  .redact-actions > .btn-ghost { flex: 1 1 28%; min-width: 0; padding-inline: 4px; white-space: nowrap; font-size: 0.9375rem; }
+@media (max-width: 560px) and (min-height: 481px) {
+  .redact-actions > .btn-ghost { flex: 1 1 28%; min-width: 0; padding-inline: 4px; font-size: 0.9375rem; }
   .redact-actions > .btn:not(.btn-ghost) { flex: 1 1 40%; }
 }
 .redact-swatch { display: inline-block; width: 16px; height: 16px; border-radius: 3px; background: #000; box-shadow: 0 0 0 1px var(--field-border); vertical-align: -3px; }
